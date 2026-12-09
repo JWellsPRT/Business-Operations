@@ -5,6 +5,7 @@
 #     version like 1.2.1 (run it from the main branch). The workflow creates
 #     the mcc-v1.2.1 tag itself. Tick "Dry run" to build without publishing;
 #     the installers are then attached to the run as downloadable artifacts.
+#     Dry runs can be started from any branch, to make test installers.
 #   - Or push a tag:  git tag mcc-v1.2.1 && git push origin mcc-v1.2.1
 #
 # Windows and macOS build in parallel; the release is published only if both
@@ -67,7 +68,10 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
-            [ "$GITHUB_REF" = "refs/heads/main" ] || { echo "::error::Run this workflow from the main branch"; exit 1; }
+            # Real releases only from main. A dry run (test installers, no
+            # release, so nothing auto-updates) may build any branch.
+            [ "$GITHUB_REF" = "refs/heads/main" ] || [ "$DRY_RUN" = "true" ] \
+              || { echo "::error::Run this workflow from the main branch (or tick Dry run to build test installers from a branch)"; exit 1; }
             VERSION="${INPUT_VERSION#v}"
           else
             VERSION="${GITHUB_REF_NAME#mcc-v}"
