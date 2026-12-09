@@ -1,11 +1,14 @@
-// The email agent: sender audit (this file), later triage and summaries.
+// The email agent: sender audit and key people (this file), later triage and
+// summaries.
 //
-// Step 1  Scan: read the last N days of each account's Gmail searches for
-//         bulk and automated mail (free, nothing leaves the computer).
-// Step 2  Review: Claude looks at each sender and suggests skip / skip unless /
-//         always triage (paid, only senders not reviewed before).
-// Step 3  Approve: you confirm or change each rule. Only approved rules ever
-//         filter anything (see rules.js).
+// Step 1  Scan: read the last N days of each account's Gmail (free, nothing
+//         leaves the computer): bulk and automated mail for the sender audit,
+//         and your Sent and everyday mail for the people you work with.
+// Step 2  Review: Claude suggests a tier and role for each person (key /
+//         normal / noise), then skip / skip unless / always triage for each
+//         bulk sender (paid, only what it hasn't reviewed before).
+// Step 3  You confirm or change people and rules. Only approved rules and
+//         confirmed "noise" people ever filter anything (see rules.js).
 
 const { ipcMain } = require('electron');
 const store = require('./store');
@@ -13,16 +16,21 @@ const reader = require('./reader');
 const ai = require('./ai');
 const { senderKey, decide } = require('./rules');
 
+const AUTOMATED = '(noreply OR no-reply OR donotreply OR do-not-reply OR notifications OR notification OR alerts OR newsletter OR news OR marketing OR mailer)';
 const CANDIDATE_SEARCHES = [
   { q: 'category:promotions', tag: 'Promotions' },
   { q: 'category:social', tag: 'Social' },
   { q: 'category:updates', tag: 'Updates' },
   { q: 'category:forums', tag: 'Forums' },
-  { q: 'from:(noreply OR no-reply OR donotreply OR do-not-reply OR notifications OR notification OR alerts OR newsletter OR news OR marketing OR mailer)', tag: 'automated address' },
+  { q: `from:${AUTOMATED}`, tag: 'automated address' },
   { q: 'unsubscribe', tag: 'has unsubscribe link' },
 ];
+// Everyday mail from people: everything that isn't in the bulk searches.
+const PEOPLE_SEARCH = `-category:promotions -category:social -category:updates -category:forums -from:${AUTOMATED} -unsubscribe`;
 const MAX_PAGES = 6; // per search: up to 300 conversations
 const REVIEW_PARALLEL = 3;
+const PEOPLE_BATCH = 30;
+const PUBLIC_DOMAINS = new Set(['gmail.com', 'googlemail.com', 'icloud.com', 'me.com', 'outlook.com', 'hotmail.com', 'yahoo.com', 'aol.com']);
 
 let ctx = null; // { getAccounts, partitionFor, send }
 let job = null; // { kind: 'scan'|'review', cancelled, text, done, total }
@@ -32,13 +40,19 @@ const progress = (patch) => {
   ctx.send('agent:progress', job ? { kind: job.kind, text: job.text, done: job.done, total: job.total } : null);
 };
 
+const domainOf = (email) => String(email || '').toLowerCase().split('@').pop();
+const ownDomains = (data) => new Set(Object.values(data.accounts || {})
+  .map((a) => domainOf(a.me)).filter((d) => d && !PUBLIC_DOMAINS.has(d)));
+
 // ---------- what the UI sees (never the API key) ----------
 function uiState() {
   const s = store.getSettings();
   const data = store.getSenders();
   const key = store.apiKey();
   const senders = Object.values(data.senders).sort((a, b) => b.count - a.count);
+  const people = Object.values(data.people || {}).sort((a, b) => (b.sentTo * 3 + b.received) - (a.sentTo * 3 + a.received));
   const unreviewed = senders.filter((x) => !x.aiVerdict && !x.decidedBy).length;
+  const peopleUnreviewed = people.filter((p) => !p.aiTier && !p.decidedBy).length;
   return {
     settings: {
       model: s.model, profile: s.profile, excluded: s.excluded,
@@ -47,34 +61,70 @@ function uiState() {
     models: Object.fromEntries(Object.entries(ai.MODELS).map(([id, m]) => [id, m.label])),
     scan: { scannedAt: data.scannedAt, days: data.days, accounts: data.accounts },
     senders,
+    people,
     unreviewed,
-    estimateUSD: ai.estimate(s.model, unreviewed),
+    peopleUnreviewed,
+    estimateUSD: ai.estimate(s.model, unreviewed + peopleUnreviewed),
     job: job ? { kind: job.kind, text: job.text, done: job.done, total: job.total } : null,
   };
+}
+
+// What Claude is told about you: your own words, your accounts, and your
+// people, so every judgment (and later the triage) uses them.
+function profileText() {
+  const s = store.getSettings();
+  const data = store.getSenders();
+  const lines = [s.profile.trim() || '(No description given.)'];
+  const accts = Object.values(data.accounts || {}).filter((a) => a.me);
+  if (accts.length) lines.push('', 'Their Gmail accounts:', ...accts.map((a) => `- ${a.me} ("${a.label}")`));
+  const people = Object.values(data.people || {}).filter((p) => p.tier);
+  const list = (tier, max) => people.filter((p) => p.tier === tier)
+    .sort((a, b) => (b.decidedBy === 'you') - (a.decidedBy === 'you') || b.sentTo - a.sentTo)
+    .slice(0, max)
+    .map((p) => `- ${p.email}${p.role ? ` — ${p.role}` : ''}${p.decidedBy === 'you' ? '' : ' (suggested)'}`);
+  const key = list('key', 60);
+  const noise = list('noise', 40);
+  if (key.length) lines.push('', 'Key people (never miss their email):', ...key);
+  if (noise.length) lines.push('', 'People they consider noise:', ...noise);
+  return lines.join('\n').slice(0, 8000);
 }
 
 // ---------- Step 1: scan ----------
 async function scan(days) {
   const accounts = ctx.getAccounts().filter((a) => !store.getSettings().excluded.includes(a.id));
   const prev = store.getSenders();
-  const found = {}; // key → stats
+  const found = {}; // sender key → stats (bulk/automated mail)
+  const people = {}; // exact address → stats (everyday mail and Sent)
   const youEmailed = new Set();
   const accountStatus = {};
   job = { kind: 'scan', cancelled: false, text: 'Starting…', done: 0, total: accounts.length };
   progress({});
+
+  const personFor = (p, acct) => {
+    const x = (people[p.email] ||= { email: p.email, names: [], accounts: [], received: 0, sentTo: 0, samples: [], threads: new Set() });
+    if (p.name && !x.names.includes(p.name) && x.names.length < 4) x.names.push(p.name);
+    if (!x.accounts.includes(acct.label)) x.accounts.push(acct.label);
+    return x;
+  };
+  const sample = (x, row) => {
+    if (x.samples.length < 6 && row.subject && !x.samples.some((m) => m.subject === row.subject)) {
+      x.samples.push({ subject: row.subject, snippet: row.snippet, when: row.when });
+    }
+  };
 
   for (const [i, acct] of accounts.entries()) {
     if (job.cancelled) break;
     const w = reader.openReader(ctx.partitionFor(acct.id));
     const seen = new Set();
     let me = '';
+    const read = (q, tag) => reader.search(w, q, {
+      maxPages: MAX_PAGES, isCancelled: () => job.cancelled,
+      onPage: (p) => progress({ text: `${acct.label}: reading ${tag}, page ${p}` }),
+    });
     try {
       for (const s of CANDIDATE_SEARCHES) {
         if (job.cancelled) break;
-        const res = await reader.search(w, `${s.q} newer_than:${days}d -in:sent -in:drafts -in:chats`, {
-          maxPages: MAX_PAGES, isCancelled: () => job.cancelled,
-          onPage: (p) => progress({ text: `${acct.label}: reading ${s.tag}, page ${p}` }),
-        });
+        const res = await read(`${s.q} newer_than:${days}d -in:sent -in:drafts -in:chats`, s.tag);
         me = res.me || me;
         for (const row of res.rows) {
           const rowId = row.thread || `${row.subject}|${row.when}`;
@@ -92,20 +142,37 @@ async function scan(days) {
               x.threads.add(`${acct.id}:${rowId}`);
               x.count++;
               if (row.unread) x.unread++;
-              if (x.samples.length < 6 && !x.samples.some((m) => m.subject === row.subject)) {
-                x.samples.push({ subject: row.subject, snippet: row.snippet, when: row.when });
-              }
+              sample(x, row);
             }
           }
         }
       }
       if (!job.cancelled) {
-        // Who you write to: anyone you've emailed in twice the window.
-        const sent = await reader.search(w, `in:sent newer_than:${days * 2}d`, {
-          maxPages: MAX_PAGES, isCancelled: () => job.cancelled,
-          onPage: (p) => progress({ text: `${acct.label}: reading Sent, page ${p}` }),
-        });
-        for (const row of sent.rows) for (const p of row.people) if (p.email) youEmailed.add(senderKey(p.email));
+        const res = await read(`${PEOPLE_SEARCH} newer_than:${days}d -in:sent -in:drafts -in:chats`, 'everyday mail');
+        me = res.me || me;
+        for (const row of res.rows) {
+          const rowId = `${acct.id}:${row.thread || `${row.subject}|${row.when}`}`;
+          seen.add(rowId);
+          for (const p of row.people) {
+            if (!p.email || p.email === me) continue;
+            const x = personFor(p, acct);
+            if (!x.threads.has(`in:${rowId}`)) { x.threads.add(`in:${rowId}`); x.received++; sample(x, row); }
+          }
+        }
+      }
+      if (!job.cancelled) {
+        // Who you write to, in twice the window.
+        const sent = await read(`in:sent newer_than:${days * 2}d`, 'Sent');
+        me = sent.me || me;
+        for (const row of sent.rows) {
+          const rowId = `${acct.id}:${row.thread || `${row.subject}|${row.when}`}`;
+          for (const p of row.people) {
+            if (!p.email || p.email === me) continue;
+            youEmailed.add(senderKey(p.email));
+            const x = personFor(p, acct);
+            if (!x.threads.has(`out:${rowId}`)) { x.threads.add(`out:${rowId}`); x.sentTo++; sample(x, row); }
+          }
+        }
       }
       accountStatus[acct.id] = { label: acct.label, me, status: job.cancelled ? 'cancelled' : 'ok', conversations: seen.size };
     } catch (err) {
@@ -130,59 +197,102 @@ async function scan(days) {
     };
   }
   for (const [key, old] of Object.entries(prev.senders)) if (!merged[key] && old.decidedBy) merged[key] = old; // your rules stay
+
+  const domains = ownDomains({ accounts: accountStatus });
+  const mergedPeople = {};
+  for (const [email, x] of Object.entries(people)) {
+    delete x.threads;
+    if (!x.sentTo && x.received < 2) continue; // one-off emails you never answered
+    const old = (prev.people || {})[email] || {};
+    mergedPeople[email] = {
+      ...x, team: domains.has(domainOf(email)),
+      tier: old.tier || null, role: old.role || '', aiTier: old.aiTier || null, reason: old.reason || '',
+      confidence: old.confidence || null, decidedBy: old.decidedBy || null, confirmed: !!old.confirmed,
+    };
+  }
+  for (const [email, old] of Object.entries(prev.people || {})) if (!mergedPeople[email] && old.decidedBy) mergedPeople[email] = old; // people you added or set stay
+
   const cancelled = job.cancelled;
   job = null;
-  if (!cancelled) store.setSenders({ scannedAt: new Date().toISOString(), days, accounts: accountStatus, senders: merged });
+  if (!cancelled) store.setSenders({ scannedAt: new Date().toISOString(), days, accounts: accountStatus, senders: merged, people: mergedPeople });
   progress({});
   ctx.send('agent:update', uiState());
 }
 
 // ---------- Step 2: AI review ----------
+async function runBatches(batches, fn) {
+  let failure = null;
+  const worker = async () => {
+    while (batches.length && !job.cancelled && !failure) {
+      const batch = batches.shift();
+      try { await fn(batch); } catch (err) {
+        failure = err instanceof ai.AIError ? err.message : `Review stopped: ${err.message || err}`;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: REVIEW_PARALLEL }, worker));
+  return failure;
+}
+const chunk = (list, n) => { const out = []; for (let i = 0; i < list.length; i += n) out.push(list.slice(i, i + n)); return out; };
+
 async function review() {
   const settings = store.getSettings();
   const apiKey = store.apiKey();
   if (!apiKey) throw new Error('Add your Anthropic API key first.');
   const data = store.getSenders();
-  const todo = Object.values(data.senders).filter((x) => !x.aiVerdict && !x.decidedBy).sort((a, b) => b.count - a.count);
-  const batches = [];
-  for (let i = 0; i < todo.length; i += ai.BATCH) batches.push(todo.slice(i, i + ai.BATCH));
-  job = { kind: 'review', cancelled: false, text: `Claude is reviewing ${todo.length} senders…`, done: 0, total: todo.length };
+  data.people ||= {};
+  const peopleTodo = Object.values(data.people).filter((p) => !p.aiTier && !p.decidedBy).sort((a, b) => b.sentTo - a.sentTo);
+  const sendersTodo = Object.values(data.senders).filter((x) => !x.aiVerdict && !x.decidedBy).sort((a, b) => b.count - a.count);
+  const total = peopleTodo.length + sendersTodo.length;
+  job = { kind: 'review', cancelled: false, text: `Claude is reviewing ${total}…`, done: 0, total };
   progress({});
-  let failure = null;
   let unanswered = 0;
-  const run = async () => {
-    while (batches.length && !job.cancelled && !failure) {
-      const batch = batches.shift();
-      try {
-        const { results, cost, skipped } = await ai.reviewBatch({ apiKey, model: settings.model, profile: settings.profile }, batch);
-        settings.spentUSD = (settings.spentUSD || 0) + cost;
-        unanswered += skipped;
-        for (const [key, r] of results) {
-          const x = data.senders[key];
-          if (!x || x.decidedBy) continue;
-          Object.assign(x, {
-            aiVerdict: r.verdict, verdict: r.verdict, whatItIs: r.what_it_is, reason: r.reason,
-            confidence: r.confidence, importantWhen: r.verdict === 'skip_unless' ? r.important_when.slice(0, 8) : [],
-          });
-        }
-        store.saveSenders();
-        store.saveSettings();
-        progress({ done: job.done + batch.length, text: `Claude reviewed ${job.done + batch.length} of ${todo.length} senders · $${settings.spentUSD.toFixed(2)} spent so far` });
-      } catch (err) {
-        failure = err instanceof ai.AIError ? err.message : `Review stopped: ${err.message || err}`;
-      }
-    }
+  const step = (n, cost, what) => {
+    settings.spentUSD = (settings.spentUSD || 0) + cost;
+    store.saveSenders();
+    store.saveSettings();
+    progress({ done: job.done + n, text: `Claude reviewed ${job.done + n} of ${total} (${what}) · $${settings.spentUSD.toFixed(2)} spent so far` });
   };
-  await Promise.all(Array.from({ length: REVIEW_PARALLEL }, run));
+
+  // People first, so the sender audit already knows who matters.
+  let failure = await runBatches(chunk(peopleTodo, PEOPLE_BATCH), async (batch) => {
+    const { results, cost, skipped } = await ai.reviewPeople({ apiKey, model: settings.model, profile: profileText() }, batch);
+    unanswered += skipped;
+    for (const [email, r] of results) {
+      const p = data.people[email];
+      if (!p || p.decidedBy) continue;
+      Object.assign(p, { aiTier: r.tier, tier: r.tier, role: p.role || r.role, reason: r.reason, confidence: r.confidence });
+    }
+    step(batch.length, cost, 'people');
+  });
+  if (!failure) {
+    const profile = profileText();
+    failure = await runBatches(chunk(sendersTodo, ai.BATCH), async (batch) => {
+      const { results, cost, skipped } = await ai.reviewBatch({ apiKey, model: settings.model, profile }, batch);
+      unanswered += skipped;
+      for (const [key, r] of results) {
+        const x = data.senders[key];
+        if (!x || x.decidedBy) continue;
+        Object.assign(x, {
+          aiVerdict: r.verdict, verdict: r.verdict, whatItIs: r.what_it_is, reason: r.reason,
+          confidence: r.confidence, importantWhen: r.verdict === 'skip_unless' ? r.important_when.slice(0, 8) : [],
+        });
+      }
+      step(batch.length, cost, 'senders');
+    });
+  }
   job = null;
   progress({});
   ctx.send('agent:update', uiState());
   if (failure) return { error: failure };
-  if (unanswered) return { warning: `Claude didn't answer for ${unanswered} sender${unanswered === 1 ? '' : 's'}. Run the review again to retry them.` };
+  if (unanswered) return { warning: `Claude didn't answer for ${unanswered}. Run the review again to retry them.` };
   return {};
 }
 
 // ---------- IPC ----------
+const TIERS = ['key', 'normal', 'noise'];
+const cleanEmail = (e) => String(e || '').trim().toLowerCase();
+
 function init(c) {
   ctx = c;
   ipcMain.handle('agent:get', () => uiState());
@@ -231,9 +341,34 @@ function init(c) {
     store.saveSenders();
     return uiState();
   });
+  // You set a person's tier or role: that confirms it.
+  ipcMain.handle('agent:person', (_e, { email, tier, role, confirmed, add }) => {
+    const data = store.getSenders();
+    data.people ||= {};
+    const addr = cleanEmail(email);
+    if (add) {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(addr)) return { ...uiState(), warning: 'That doesn\'t look like an email address.' };
+      data.people[addr] ||= {
+        email: addr, names: [], accounts: [], received: 0, sentTo: 0, samples: [],
+        team: ownDomains(data).has(domainOf(addr)), aiTier: null, reason: '', confidence: null,
+      };
+    }
+    const p = data.people[addr];
+    if (!p) return uiState();
+    if (TIERS.includes(tier)) { p.tier = tier; p.decidedBy = 'you'; p.confirmed = true; }
+    if (typeof role === 'string') { p.role = role.trim().slice(0, 80); p.decidedBy = 'you'; p.confirmed = true; }
+    if (typeof confirmed === 'boolean') p.confirmed = confirmed;
+    store.saveSenders();
+    return uiState();
+  });
+  ipcMain.handle('agent:confirm-people', () => {
+    for (const p of Object.values(store.getSenders().people || {})) if (p.tier && p.confidence === 'high') p.confirmed = true;
+    store.saveSenders();
+    return uiState();
+  });
 }
 
-// For the triage step: should this email be read by the AI?
-const shouldTriage = (msg) => decide(msg, store.getSenders().senders);
+// For the triage step: should this email be read by the AI, and is it from a key person?
+const shouldTriage = (msg) => { const d = store.getSenders(); return decide(msg, d.senders, d.people || {}); };
 
-module.exports = { init, shouldTriage };
+module.exports = { init, shouldTriage, profileText };

@@ -26,6 +26,13 @@ const row = (email, name, subject, snippet, i, unread = true) => ({ email, name,
 const many = (n, f) => Array.from({ length: n }, (_, i) => f(i));
 const MAIL = {
   a: {
+    // Everyday mail (the people search starts with -category:promotions)
+    '-category:promotions': [
+      ...many(3, (i) => row('aburke@example.com', 'Andy Burke', ['Haas probe', '4th axis CAM', 'Keyway to machine'][i], 'Can you look at this', 200 + i, false)),
+      ...many(2, (i) => row('alisonwattie@gmail.com', 'Alison Wattie', `SSB business cards v${i}`, 'Proofs attached', 300 + i)),
+      ...many(2, (i) => row('technology@example.com', 'Technology', 'Monthly Water Usage Update', 'Usage report', 400 + i)),
+      row('oneoff@random.com', 'Random', 'Quick question', 'Hello', 500),
+    ],
     'category:promotions': many(60, (i) => row('news@brand.com', 'Brand Co', `Sale ${i}: 40% off`, 'Shop the collection now', i, i % 10 !== 0)),
     'category:updates': [
       ...many(4, (i) => row('no-reply@shopify.com', 'Shopify', `Order #10${i} confirmed`, 'Your customer placed an order', i, false)),
@@ -34,7 +41,7 @@ const MAIL = {
       ...many(3, (i) => row(`bounce-${'a1b2c3d4e5f6a7b8'.slice(i)}${i}9f8e7d6c5b@mail.shop.com`, 'Shop Mail', `Deals ${i}`, 'Weekly deals', i)),
     ],
     'from:(noreply': [row('alerts@bank.com', 'Bank', 'Security alert', 'New sign-in on your account', 1, false)],
-    'in:sent': [row('supplier@wood.com', 'Wood Supply', 'RE: order', 'Thanks', 1, false)],
+    'in:sent': [row('supplier@wood.com', 'Wood Supply', 'RE: order', 'Thanks', 1, false), row('aburke@example.com', 'Andy Burke', 'RE: Haas probe', 'Ordered', 2, false)],
   },
   b: { 'category:promotions': many(5, (i) => row('news@brand.com', 'Brand Co', `Sale ${i}`, 'Shop now', 100 + i)) },
 };
@@ -45,7 +52,7 @@ const esc = (s) => s.replace(/[&<>"]/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt
 setTimeout(() => {
   const m = decodeURIComponent(location.hash).match(/^#search\\/(.*?)(?:\\/p(\\d+))?$/);
   if (!m) { document.getElementById('app').innerHTML = '<div role="listitem"><a href="#inbox" aria-label="Inbox">Inbox</a></div>'; return; }
-  const key = Object.keys(DATA).find((k) => m[1].includes(k));
+  const key = Object.keys(DATA).find((k) => m[1].startsWith(k));
   const all = key ? DATA[key] : [];
   const page = Number(m[2] || 1);
   const rows = all.slice((page - 1) * 50, page * 50);
@@ -72,6 +79,11 @@ const verdictFor = (addr) => (
     : addr.includes('shopify') ? { verdict: 'skip_unless', what_it_is: 'Shopify store notifications', important_when: ['payout failed', 'chargeback'], reason: 'Orders routine, payouts matter', confidence: 'high' }
       : addr.includes('mail.shop.com') ? { verdict: 'skip', what_it_is: 'Deal emails', important_when: [], reason: 'Bulk deals', confidence: 'medium' }
         : { verdict: 'triage', what_it_is: 'Business contact', important_when: [], reason: 'Real correspondence', confidence: 'high' });
+const tierFor = (addr) => (
+  addr.startsWith('aburke') ? { tier: 'key', role: 'machine shop lead', reason: 'You write often about machines', confidence: 'high' }
+    : addr.startsWith('alison') ? { tier: 'key', role: 'SSB graphic designer', reason: 'Print work for SSB', confidence: 'medium' }
+      : addr.startsWith('technology') ? { tier: 'noise', role: 'automated reports', reason: 'Automated usage report', confidence: 'high' }
+        : { tier: 'normal', role: 'supplier', reason: 'Occasional orders', confidence: 'high' });
 const server = http.createServer((req, res) => {
   let body = '';
   req.on('data', (c) => { body += c; });
@@ -80,10 +92,12 @@ const server = http.createServer((req, res) => {
     requests.push({ url: req.url, headers: req.headers, body: json });
     const prompt = json.messages[0].content;
     const senders = [...prompt.matchAll(/<sender id="(s\d+)">\naddress: (\S+)/g)].map(([, id, addr]) => ({ id, ...verdictFor(addr) }));
+    const people = [...prompt.matchAll(/<person id="(p\d+)">\naddress: (\S+)/g)].map(([, id, addr]) => ({ id, ...tierFor(addr) }));
+    const answer = people.length ? { people } : { senders };
     res.setHeader('content-type', 'application/json');
     res.end(JSON.stringify({
       id: 'msg_test', type: 'message', role: 'assistant', model: json.model, stop_reason: 'end_turn', stop_sequence: null,
-      content: [{ type: 'text', text: JSON.stringify({ senders }) }],
+      content: [{ type: 'text', text: JSON.stringify(answer) }],
       usage: { input_tokens: 2000, output_tokens: 1500, cache_creation_input_tokens: 1200, cache_read_input_tokens: 0 },
     }));
   });
@@ -127,15 +141,20 @@ app.whenReady().then(async () => {
   check('per-email bounce addresses grouped by domain', by['*@mail.shop.com']?.count === 3);
   check('"you\'ve emailed them" from Sent', by['supplier@wood.com']?.youEmailed === true && by['news@brand.com'].youEmailed === false);
   check('own address never counted as a sender', !by['a@example.com']);
+  const pe = Object.fromEntries(a1.people.map((p) => [p.email, p]));
+  check('people found from everyday mail and Sent', pe['aburke@example.com']?.received === 3 && pe['aburke@example.com'].sentTo === 1 && pe['supplier@wood.com']?.sentTo === 1, JSON.stringify(pe['aburke@example.com'] && { r: pe['aburke@example.com'].received, s: pe['aburke@example.com'].sentTo }));
+  check('own domain marked as team', pe['aburke@example.com']?.team === true && pe['alisonwattie@gmail.com']?.team === false);
+  check('one-off emails you never answered are left out', !pe['oneoff@random.com'] && !pe['news@brand.com'], JSON.stringify(Object.keys(pe)) + ' / ' + JSON.stringify(a1.senders.map((x) => x.key)));
   check('signed-out account reported, not silently empty', /not signed in/.test(a1.scan.accounts.c?.error || ''), JSON.stringify(a1.scan.accounts.c));
   check('scan sent nothing to the AI', requests.length === 0);
   const btn = await ui(`document.querySelector('#audit-review').textContent`);
-  check('review button shows sender count and estimate', /Review 5 senders with Claude \(about (\$|<\$)/.test(btn), btn);
+  check('review button shows sender count and estimate', /Review 4 people and 5 senders with Claude \(about (\$|<\$)/.test(btn), btn);
 
   // 3. AI review
   await ui(`document.querySelector('#audit-review').click()`); await waitIdle();
   const r0 = requests[0] || { headers: {}, body: {} };
-  check('one batched request for 5 senders', requests.length === 1, `requests=${requests.length}`);
+  check('people first, then one batch of senders', requests.length === 2 && requests[0].body.messages[0].content.includes('<person') && requests[1].body.messages[0].content.includes('<sender'), `requests=${requests.length}`);
+  check('sender audit knows your key people', requests[1]?.body.system[0].text.includes('aburke@example.com — machine shop lead (suggested)'));
   check('request uses the saved key, the model and refusal fallback', (r0.headers['x-api-key'] === KEY || r0.headers.authorization === `Bearer ${KEY}`) && r0.body.model === 'claude-opus-5-5'
     && String(r0.headers['anthropic-beta']).includes('server-side-fallback-2026-07-01') && r0.body.fallbacks === 'default', `${r0.body.model} ${r0.headers['anthropic-beta']} fb=${JSON.stringify(r0.body.fallbacks)} url=${r0.url}`);
   check('instructions cached, answer in a fixed JSON shape', r0.body.system?.[0]?.cache_control?.type === 'ephemeral' && r0.body.output_config?.format?.type === 'json_schema');
@@ -162,16 +181,33 @@ app.whenReady().then(async () => {
   const shop = a3.senders.find((x) => x.key === '*@mail.shop.com');
   check('your change counts as approval', shop.verdict === 'triage' && shop.decidedBy === 'you' && shop.approved);
 
+  // 4b. People
+  check('people card lists everyone', !(await ui(`document.querySelector('#people-card').hidden`)) && (await ui(`document.querySelectorAll('#people-tabs .tab')[0].textContent`)) === 'Key2');
+  check('suggested key person is read even before confirming', agentMod.shouldTriage({ from: 'alisonwattie@gmail.com', subject: 'Proofs' }).action === 'triage');
+  check('unconfirmed noise person filters nothing', agentMod.shouldTriage({ from: 'technology@example.com', subject: 'Monthly Water Usage Update' }).action === 'triage');
+  await ui(`document.querySelector('#people-confirm').click()`); await sleep(500);
+  check('confirmed noise person is skipped', agentMod.shouldTriage({ from: 'technology@example.com', subject: 'Monthly Water Usage Update' }).action === 'skip');
+  check('key person flagged', agentMod.shouldTriage({ from: 'aburke@example.com', subject: 'Haas probe' }).key === true);
+  await ui(`document.querySelector('#person-add-email').value = 'Buyer@SSBShop.com'; document.querySelector('#person-add-role').value = 'top SSB wholesale buyer'; document.querySelector('#person-add').click()`); await sleep(500);
+  const a5 = await ui('window.mcc.agent.get()');
+  const buyer = a5.people.find((p) => p.email === 'buyer@ssbshop.com');
+  check('you can add someone the scan missed', buyer?.tier === 'key' && buyer.confirmed && buyer.role === 'top SSB wholesale buyer');
+  await ui(`[...document.querySelectorAll('#people-list .rule')].find((r) => r.dataset.email === 'alisonwattie@gmail.com').querySelector('[data-t=normal]').click()`); await sleep(500);
+  const a6 = await ui('window.mcc.agent.get()');
+  check('changing a tier confirms it', a6.people.find((p) => p.email === 'alisonwattie@gmail.com').tier === 'normal' && a6.people.find((p) => p.email === 'alisonwattie@gmail.com').decidedBy === 'you');
+  check('new-account emails always read', agentMod.shouldTriage({ from: 'news@brand.com', subject: 'Welcome to your new store' }).action === 'triage');
+
   // 5. Rescan keeps decisions and doesn't re-bill
   await ui(`document.querySelector('#audit-scan').click()`); await sleep(500); await waitIdle();
   const a4 = await ui('window.mcc.agent.get()');
   check('rescan keeps verdicts and approvals', a4.senders.find((x) => x.key === '*@mail.shop.com').decidedBy === 'you'
-    && a4.senders.find((x) => x.key === 'news@brand.com').approved && a4.unreviewed === 0);
+    && a4.senders.find((x) => x.key === 'news@brand.com').approved && a4.unreviewed === 0 && a4.peopleUnreviewed === 0
+    && a4.people.find((p) => p.email === 'buyer@ssbshop.com')?.tier === 'key');
   check('no error popups', (await ui('window.__alerts.length')) === 0, JSON.stringify(await ui('window.__alerts')));
 
   const shot = process.env.MCC_SHOT;
   if (shot) {
-    await ui(`document.querySelector('#rules-tabs .tab:last-child').click()`); await sleep(300);
+    await ui(`document.querySelector('#people-tabs .tab:last-child').click(); document.querySelector('#people-card').scrollIntoView()`); await sleep(300);
     fs.writeFileSync(shot, (await mainWin.webContents.capturePage()).toPNG());
   }
   console.log(`\n${pass} passed, ${fail} failed`);

@@ -1,7 +1,7 @@
 // The agent's files in the app's data folder (never in the repo):
 //   agent.json        – settings: model, "about you" text, the API key
 //                       (encrypted with safeStorage, like saved passwords)
-//   agent-senders.json – the last mailbox scan and the filter rules
+//   agent-senders.json – the last mailbox scan, the filter rules and your key people
 
 const { app, safeStorage } = require('electron');
 const path = require('path');
@@ -33,7 +33,7 @@ function apiKey() {
 }
 
 let senders = null; // { scannedAt, days, accounts: {id: {label, me, status}}, senders: {key: {...}} }
-const getSenders = () => (senders ||= readJSON('agent-senders.json', { scannedAt: null, days: 0, accounts: {}, senders: {} }));
+const getSenders = () => (senders ||= readJSON('agent-senders.json', { scannedAt: null, days: 0, accounts: {}, senders: {}, people: {} }));
 const setSenders = (data) => { senders = data; writeJSON('agent-senders.json', senders, 0o600); };
 const saveSenders = () => writeJSON('agent-senders.json', getSenders(), 0o600);
 

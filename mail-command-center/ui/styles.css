@@ -275,7 +275,7 @@ details.help p { margin: 4px 0 0; }
 .tab { padding: 6px 10px; border-radius: 7px; border: 1px solid var(--line); background: transparent; color: var(--muted); }
 .tab.on { background: var(--panel-2); color: var(--text); }
 .tab b { font-weight: 600; margin-left: 4px; }
-#rules-list { display: flex; flex-direction: column; }
+#rules-list, #people-list { display: flex; flex-direction: column; }
 .rule { display: grid; grid-template-columns: minmax(220px, 1.3fr) minmax(220px, 1fr) 28px; gap: 6px 14px; padding: 12px 4px; border-top: 1px solid var(--line); align-items: start; }
 .rule .who .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
 .rule .who .addr { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
@@ -295,3 +295,9 @@ details.help p { margin: 4px 0 0; }
 .conf.low, .conf.medium { color: #f5a524; border-color: #6b4d1a; }
 .approve { width: 22px; height: 22px; margin-top: 4px; accent-color: #30a46c; }
 .rules-more { padding: 12px 4px; border-top: 1px solid var(--line); }
+.add-person input[type=search] { flex: 1 1 200px; }
+.rule .role { width: 100%; padding: 6px 8px; border-radius: 7px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font: inherit; font-size: 12px; margin-top: 6px; }
+.pill.on[data-t=key] { background: #3a1d2a; border-color: #e93d82; color: #ffb3d1; }
+.pill.on[data-t=normal] { background: #1d3328; border-color: #30a46c; color: #a6e3c3; }
+.pill.on[data-t=noise] { background: #2a2a2a; border-color: #8b92a3; color: #c9cdd6; }
+.team-tag { font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--panel-2); margin-left: 6px; color: var(--muted); }

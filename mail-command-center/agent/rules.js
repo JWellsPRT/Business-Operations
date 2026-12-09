@@ -27,6 +27,8 @@ const ALWAYS_TRIAGE = [
   'payment failed', 'payment declined', 'card declined', 'failed payment', 'payout failed',
   'past due', 'overdue', 'final notice', 'chargeback', 'dispute', 'legal notice',
   'action required', 'urgent',
+  // Something new being set up: never hidden behind an old rule.
+  'welcome to', 'new store', 'new account', 'verify your', 'confirm your email', 'activate your', 'set up your',
 ];
 
 function findPhrase(text, phrases) {
@@ -34,9 +36,18 @@ function findPhrase(text, phrases) {
   return phrases.find((p) => p && t.includes(String(p).toLowerCase())) || null;
 }
 
-// decide({ from, subject, snippet }, rules) → { action: 'skip'|'triage', why }
-function decide(msg, rules) {
+// decide({ from, subject, snippet }, rules, people) → { action: 'skip'|'triage', why, key? }
+// People you've tiered come first: key and normal people are always read;
+// a person you've confirmed as noise is skipped like a skip rule.
+function decide(msg, rules, people = {}) {
   const text = `${msg.subject || ''} ${msg.snippet || ''}`;
+  const person = people[String(msg.from || '').trim().toLowerCase()];
+  if (person?.tier === 'key') return { action: 'triage', why: 'key person', key: true };
+  if (person?.tier === 'normal') return { action: 'triage', why: 'someone you work with' };
+  if (person?.tier === 'noise' && person.confirmed) {
+    const critical = findPhrase(text, ALWAYS_TRIAGE);
+    return critical ? { action: 'triage', why: `mentions "${critical}"` } : { action: 'skip', why: 'you marked this person as noise' };
+  }
   const key = senderKey(msg.from);
   const rule = rules[key] || rules[`*@${domainOf(msg.from)}`];
   if (!rule) return { action: 'triage', why: 'no rule for this sender' };

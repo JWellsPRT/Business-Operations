@@ -22,6 +22,8 @@ contextBridge.exposeInMainWorld('mcc', {
     cancel: () => ipcRenderer.send('agent:cancel'),
     rule: (r) => ipcRenderer.invoke('agent:rule', r),
     approveConfident: () => ipcRenderer.invoke('agent:approve-confident'),
+    person: (p) => ipcRenderer.invoke('agent:person', p),
+    confirmPeople: () => ipcRenderer.invoke('agent:confirm-people'),
   },
   installUpdate: () => ipcRenderer.send('update:install'),
   openUpdatePage: () => ipcRenderer.send('update:open'),

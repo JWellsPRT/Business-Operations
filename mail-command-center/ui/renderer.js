@@ -632,9 +632,13 @@ function renderAgent() {
   $('#audit-scan').disabled = busy || !state.accounts.length;
   $('#audit-scan').textContent = agent.scan.scannedAt ? 'Scan again' : 'Scan mailboxes';
   $('#audit-cancel').hidden = !busy;
-  $('#audit-review').hidden = busy || !agent.unreviewed;
+  const todo = agent.unreviewed + agent.peopleUnreviewed;
+  $('#audit-review').hidden = busy || !todo;
   $('#audit-review').disabled = !s.hasKey;
-  $('#audit-review').textContent = `Review ${agent.unreviewed} sender${agent.unreviewed === 1 ? '' : 's'} with Claude (about ${money(agent.estimateUSD)})`;
+  $('#audit-review').textContent = `Review ${[
+    agent.peopleUnreviewed && `${agent.peopleUnreviewed} ${agent.peopleUnreviewed === 1 ? 'person' : 'people'}`,
+    agent.unreviewed && `${agent.unreviewed} sender${agent.unreviewed === 1 ? '' : 's'}`,
+  ].filter(Boolean).join(' and ')} with Claude (about ${money(agent.estimateUSD)})`;
   $('#audit-review').title = s.hasKey ? '' : 'Add your API key in step 1 first';
 
   const prog = $('#audit-progress');
@@ -650,8 +654,9 @@ function renderAgent() {
   if (agent.scan.scannedAt && !busy) {
     const n = agent.senders.length;
     const p = document.createElement('div');
-    p.textContent = `Last scan ${new Date(agent.scan.scannedAt).toLocaleString()} (${agent.scan.days} days): ${n} sender${n === 1 ? '' : 's'} found`
-      + (agent.unreviewed ? `, ${agent.unreviewed} not reviewed by Claude yet.` : ', all reviewed.');
+    const np = agent.people.length;
+    p.textContent = `Last scan ${new Date(agent.scan.scannedAt).toLocaleString()} (${agent.scan.days} days): ${np} ${np === 1 ? 'person' : 'people'} you work with and ${n} bulk sender${n === 1 ? '' : 's'} found`
+      + (todo ? `; ${todo} not reviewed by Claude yet.` : ', all reviewed.');
     sum.appendChild(p);
     for (const st of Object.values(agent.scan.accounts || {})) {
       if (st.status !== 'error') continue;
@@ -662,9 +667,136 @@ function renderAgent() {
     }
   }
 
+  $('#people-card').hidden = !agent.people.length;
+  renderPeople();
   $('#rules-card').hidden = !agent.senders.some((x) => x.verdict);
   renderRules();
 }
+
+// ---------- Your people ----------
+let peopleTab = 'key';
+let peopleQuery = '';
+let peopleLimit = 150;
+const TIER_LABELS = { key: 'Key', normal: 'Normal', noise: 'Noise' };
+
+function renderPeople() {
+  const all = agent.people;
+  const groups = {
+    key: { label: 'Key', items: all.filter((p) => p.tier === 'key') },
+    normal: { label: 'Normal', items: all.filter((p) => p.tier === 'normal') },
+    noise: { label: 'Noise', items: all.filter((p) => p.tier === 'noise') },
+    review: { label: 'Not confirmed', items: all.filter((p) => !p.confirmed) },
+    all: { label: 'All', items: all },
+  };
+  const tabs = $('#people-tabs');
+  tabs.innerHTML = '';
+  for (const [k, g] of Object.entries(groups)) {
+    const b = document.createElement('button');
+    b.className = 'tab' + (peopleTab === k ? ' on' : '');
+    b.textContent = g.label;
+    const n = document.createElement('b'); n.textContent = g.items.length;
+    b.appendChild(n);
+    b.onclick = () => { peopleTab = k; peopleLimit = 150; renderPeople(); };
+    tabs.appendChild(b);
+  }
+  const confident = all.filter((p) => !p.confirmed && p.tier && p.confidence === 'high').length;
+  $('#people-confirm').disabled = !confident;
+  $('#people-confirm').textContent = `Confirm all high-confidence (${confident})`;
+  const q = peopleQuery.toLowerCase();
+  const items = groups[peopleTab].items.filter((p) => !q
+    || [p.email, p.role, ...p.names].some((t) => String(t || '').toLowerCase().includes(q)));
+  const list = $('#people-list');
+  list.innerHTML = '';
+  if (!items.length) {
+    const p = document.createElement('p');
+    p.className = 'muted';
+    p.style.padding = '12px 4px';
+    p.textContent = all.some((x) => x.tier) || q ? 'Nobody here.' : 'Run "Review with Claude" for suggestions, or set tiers yourself in the All tab.';
+    list.appendChild(p);
+  }
+  items.slice(0, peopleLimit).forEach((p) => list.appendChild(personRow(p)));
+  if (items.length > peopleLimit) {
+    const more = document.createElement('div');
+    more.className = 'rules-more';
+    const b = document.createElement('button');
+    b.textContent = `Show ${Math.min(150, items.length - peopleLimit)} more of ${items.length - peopleLimit}`;
+    b.onclick = () => { peopleLimit += 150; renderPeople(); };
+    more.appendChild(b);
+    list.appendChild(more);
+  }
+}
+
+function personRow(p) {
+  const row = document.createElement('div');
+  row.className = 'rule';
+  row.dataset.email = p.email;
+  row.innerHTML = `
+    <div class="who">
+      <div class="name"></div><div class="addr"></div>
+      <div class="stats"></div>
+    </div>
+    <div class="decide">
+      <div class="choices"></div>
+      <input class="role" placeholder="Role, e.g. machine shop lead" />
+      <div class="why"></div>
+    </div>
+    <input type="checkbox" class="approve" title="Confirmed" />
+    <details><summary>Recent subjects</summary><ul></ul></details>`;
+  row.querySelector('.name').textContent = p.names[0] || p.email;
+  if (p.team) {
+    const t = document.createElement('span'); t.className = 'team-tag'; t.textContent = 'team';
+    row.querySelector('.name').appendChild(t);
+  }
+  row.querySelector('.addr').textContent = p.email;
+  row.querySelector('.stats').textContent = [
+    p.sentTo ? `you wrote ${p.sentTo}` : 'you never wrote', `they wrote ${p.received}`, p.accounts.join(', '),
+  ].filter(Boolean).join(' · ');
+  const choices = row.querySelector('.choices');
+  for (const [t, label] of Object.entries(TIER_LABELS)) {
+    const b = document.createElement('button');
+    b.className = 'pill' + (p.tier === t ? ' on' : '');
+    b.dataset.t = t;
+    b.textContent = label;
+    b.onclick = async () => { agent = await window.mcc.agent.person({ email: p.email, tier: t }); render(); };
+    choices.appendChild(b);
+  }
+  const role = row.querySelector('.role');
+  role.value = p.role || '';
+  role.onchange = async () => { agent = await window.mcc.agent.person({ email: p.email, role: role.value }); render(); };
+  const why = row.querySelector('.why');
+  why.textContent = p.decidedBy === 'you' ? 'Set by you' : p.reason ? `Claude: ${p.reason}` : '';
+  if (p.decidedBy !== 'you' && p.confidence) {
+    const c = document.createElement('span');
+    c.className = `conf ${p.confidence}`;
+    c.textContent = `${p.confidence} confidence`;
+    why.appendChild(c);
+  }
+  const ok = row.querySelector('.approve');
+  ok.checked = !!p.confirmed;
+  ok.disabled = !p.tier;
+  ok.onchange = async () => { agent = await window.mcc.agent.person({ email: p.email, confirmed: ok.checked }); render(); };
+  const ul = row.querySelector('ul');
+  for (const m of p.samples || []) {
+    const li = document.createElement('li');
+    li.textContent = m.subject || '(no subject)';
+    ul.appendChild(li);
+  }
+  if (!(p.samples || []).length) row.querySelector('details').hidden = true;
+  return row;
+}
+
+$('#people-search').oninput = (e) => { peopleQuery = e.target.value; peopleLimit = 150; renderPeople(); };
+$('#people-confirm').onclick = async () => { agent = await window.mcc.agent.confirmPeople(); render(); };
+$('#person-add').onclick = async () => {
+  const email = $('#person-add-email').value.trim();
+  if (!email) return;
+  agent = await window.mcc.agent.person({ email, add: true, tier: $('#person-add-tier').value, role: $('#person-add-role').value });
+  if (agent.warning) { alert(agent.warning); return; }
+  $('#person-add-email').value = '';
+  $('#person-add-role').value = '';
+  peopleTab = 'all';
+  render();
+};
 
 function renderRules() {
   const all = agent.senders.filter((x) => x.verdict);
