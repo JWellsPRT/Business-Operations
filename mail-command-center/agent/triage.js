@@ -22,13 +22,15 @@ const { senderKey, decide } = require('./rules');
 
 const KEEP_DAYS = 30;
 const MAX_PAGES = 4; // up to 200 threads per account
+const MAX_PAGES_ALL = 10; // "all time": up to 500
 const BATCH = 12;
 const BATCH_CHARS = 45_000;
 const THREAD_CHARS = 9_000;
 const PARALLEL = 3;
 const BUCKETS = ['needs_you', 'fyi', 'low', 'skipped'];
 const BUCKET_LABEL = { needs_you: 'Needs you', fyi: 'FYI', low: 'Low priority', skipped: 'Skipped by your filters' };
-const DAYS = [1, 3, 7, 14];
+const DAYS = [0, 1, 3, 7, 14]; // 0 = all time
+const PUBLIC = new Set(['gmail.com', 'googlemail.com', 'icloud.com', 'me.com', 'outlook.com', 'hotmail.com', 'yahoo.com', 'aol.com']);
 
 const norm = (s) => String(s || '').toLowerCase().replace(/[“”"‘’'`]/g, '').replace(/\s+/g, ' ').trim();
 const chunkBy = (items, max, size) => {
@@ -61,8 +63,11 @@ function current() {
   return Object.values(data.threads).filter((t) => t.seenAt === data.runId);
 }
 
+// Threads to summarize: new or changed ones the filters let through, and
+// skipped ones you moved into a group yourself.
 function pending() {
-  return current().filter((t) => t.rule?.action === 'triage' && t.result?.sig !== t.sig && !(t.userBucket && t.userBucketSig === t.sig));
+  return current().filter((t) => t.result?.sig !== t.sig
+    && (t.rule?.action === 'triage' || (t.userBucket && t.userBucketSig === t.sig)));
 }
 
 function redecide() {
@@ -79,14 +84,14 @@ async function check(h, { days, unreadOnly, fullText }) {
   data.fullText = fullText !== false;
   const runId = Date.now();
   const accounts = h.accounts();
-  const query = `in:inbox newer_than:${data.days}d${data.unreadOnly ? ' is:unread' : ''}`;
+  const query = `in:inbox${data.days ? ` newer_than:${data.days}d` : ''}${data.unreadOnly ? ' is:unread' : ''}`;
   const status = {};
   for (const [i, acct] of accounts.entries()) {
     if (h.cancelled()) break;
     h.progress({ text: `Reading ${acct.label}'s inbox…`, done: i, total: accounts.length });
     const w = reader.openReader(h.partitionFor(acct.id));
     try {
-      const { me, rows } = await reader.search(w, query, { maxPages: MAX_PAGES, isCancelled: h.cancelled });
+      const { me, rows } = await reader.search(w, query, { maxPages: data.days ? MAX_PAGES : MAX_PAGES_ALL, isCancelled: h.cancelled });
       let n = 0;
       for (const row of rows) {
         if (!row.thread) continue;
@@ -223,7 +228,8 @@ async function summarize(h, { apiKey, model, profile, maxUSD = Infinity }) {
   let failure = null;
   let answered = 0;
   const worker = async () => {
-    while (batches.length && !h.cancelled() && !failure) {
+    // Stop starting new batches once this run's spending cap is reached.
+    while (batches.length && !h.cancelled() && !failure && out.cost < maxUSD) {
       const batch = batches.shift();
       try {
         const { results, cost, skipped } = await ai.triageBatch(opts, batch);
@@ -252,6 +258,7 @@ async function summarize(h, { apiKey, model, profile, maxUSD = Infinity }) {
   };
   await Promise.all(Array.from({ length: PARALLEL }, worker));
   if (failure) out.error = failure;
+  out.capped += batches.reduce((n, b) => n + b.length, 0);
   return out;
 }
 
@@ -275,6 +282,16 @@ function candidates() {
     for (const t of list) { const k = keyFn(t); if (k) m.set(k, [...(m.get(k) || []), t]); }
     return m;
   };
+  // Addresses whose real email must never be skipped wholesale: only a
+  // subject filter can quiet their automated mail.
+  const own = new Set([...Object.values(data.accounts || {}), ...Object.values(sd.accounts || {})].map((a) => a.me).filter(Boolean));
+  const ownDomains = new Set([...own].map((e) => e.split('@').pop()).filter((d) => !PUBLIC.has(d)));
+  const protectedNote = (email) => {
+    if (own.has(email)) return "PROTECTED: this is the person's own address. Only a subject filter (subject_has) may be proposed.";
+    if (people[email]?.tier === 'key' || people[email]?.tier === 'normal') return `PROTECTED: on their people list as ${people[email].tier}. Only a subject filter (subject_has) may be proposed.`;
+    if (ownDomains.has(String(email).split('@').pop())) return 'PROTECTED: a teammate (same domain as the person). Only a subject filter (subject_has) may be proposed.';
+    return null;
+  };
 
   // Rules and noise people that skipped something today.
   for (const [target, list] of group(now.filter((t) => t.rule?.action === 'skip'), (t) => (people[t.from]?.tier === 'noise' ? `person:${t.from}` : `sender:${t.ruleKey}`))) {
@@ -283,19 +300,21 @@ function candidates() {
     const rule = sd.senders[id] || sd.senders[`*@${id.split('@').pop()}`];
     add({
       kind: isPerson ? 'person' : 'sender', label: isPerson ? 'person you marked as noise' : 'sender rule that skipped email today', target: id,
-      current: isPerson ? 'noise (skipped)' : rule?.verdict === 'skip_unless' ? `skip unless: ${(rule.importantWhen || []).join(', ')}` : 'skip',
+      current: isPerson ? 'noise (skipped)' : /^subject filter/.test(list[0].rule.why) ? list[0].rule.why
+        : rule?.verdict === 'skip_unless' ? `skip unless: ${(rule.importantWhen || []).join(', ')}` : 'skip',
       notes: [`skipped today: ${list.length}`, ...fixes(list)], examples: examplesOf(list),
     });
   }
   // Senders whose mail keeps landing in Low priority (over the last 30 days).
   for (const [key, list] of group(recent.filter((t) => bucketOf(t) === 'low'), (t) => t.ruleKey)) {
-    if (list.length < 3 || people[list[0].from]?.tier === 'key' || people[list[0].from]?.tier === 'normal') continue;
+    if (list.length < 3) continue;
     const rule = sd.senders[key];
     if (rule?.approved && rule.verdict === 'skip') continue;
+    const prot = protectedNote(list[0].from);
     add({
-      kind: 'sender', label: 'sender whose email was triaged as low priority', target: key,
+      kind: 'sender', label: 'sender whose email was triaged as low priority', target: key, protected: !!prot,
       current: rule?.approved ? (rule.verdict === 'skip_unless' ? `skip unless: ${(rule.importantWhen || []).join(', ')}` : 'always read') : 'no rule (always read)',
-      notes: [`low priority ${list.length} times in ${KEEP_DAYS} days`, ...fixes(list)], examples: examplesOf(list),
+      notes: [...(prot ? [prot] : []), `low priority ${list.length} times in ${KEEP_DAYS} days`, ...fixes(list)], examples: examplesOf(list),
     });
   }
   // People who wrote today and aren't on the list, when the email mattered.
@@ -340,6 +359,21 @@ async function suggest(h, { apiKey, model, profile }) {
     if (!r || r.change === 'keep') continue;
     const ok = c.kind === 'sender' ? ['triage', 'skip', 'skip_unless'].includes(r.change) : ['key', 'normal', 'noise'].includes(r.change);
     if (!ok) continue;
+    const subjectHas = c.kind === 'sender' ? (r.subject_has || []).map((x) => String(x).trim().toLowerCase()).filter((x) => x.length >= 3).slice(0, 8) : [];
+    // Never quiet a protected address wholesale.
+    if (c.protected && r.change !== 'triage' && !subjectHas.length) continue;
+    if (subjectHas.length) {
+      const id = `subject:${c.target}:${subjectHas.join('|')}`;
+      if (data.proposals[id]) continue; // already suggested (or dismissed)
+      data.proposals[id] = {
+        id, kind: 'subject', target: c.target, subjectHas, current: c.current, change: r.change,
+        phrases: r.change === 'skip_unless' ? r.phrases.map((x) => String(x).trim().toLowerCase()).filter(Boolean).slice(0, 8) : [],
+        role: '', reason: r.reason, confidence: r.confidence, examples: c.examples.slice(0, 4), label: c.label,
+        status: 'open', createdAt: new Date().toISOString(),
+      };
+      proposed++;
+      continue;
+    }
     const id = `${c.kind}:${c.target}`;
     data.proposals[id] = {
       id, kind: c.kind, target: c.target, current: c.current, change: r.change,
@@ -359,7 +393,17 @@ function acceptProposal(id) {
   const p = data.proposals?.[id];
   if (!p || p.status !== 'open') return;
   const sd = store.getSenders();
-  if (p.kind === 'sender') {
+  if (p.kind === 'subject') {
+    const key = `subj:${p.target}:${p.subjectHas.join('|')}`;
+    sd.senders[key] = {
+      key, kind: 'subject', sender: p.target, subjectHas: p.subjectHas,
+      names: [`Subject filter: ${p.subjectHas.map((x) => `"${x}"`).join(' or ')}`], accounts: [], sources: ['triage'],
+      count: 0, unread: 0, samples: [], youEmailed: false, aiVerdict: null,
+      whatItIs: `Only emails from ${p.target} whose subject contains ${p.subjectHas.map((x) => `"${x}"`).join(' or ')}`,
+      reason: p.reason, confidence: p.confidence,
+      verdict: p.change, importantWhen: p.change === 'skip_unless' ? p.phrases : [], decidedBy: 'you', approved: true,
+    };
+  } else if (p.kind === 'sender') {
     const x = (sd.senders[p.target] ||= {
       key: p.target, names: [], accounts: [], sources: ['triage'], count: 0, unread: 0, samples: [],
       youEmailed: false, aiVerdict: null, whatItIs: '', reason: p.reason, confidence: p.confidence,
@@ -412,6 +456,73 @@ function markDone(key, done) {
   store.saveTriage();
 }
 
+// ---------- Ask Claude about one thread ----------
+// Reads the whole thread plus related mail in the same account (later email
+// from the same sender or domain, what you sent them, and threads with a
+// similar subject), so questions like "has this been taken care of?" can be
+// answered from evidence. Only list lines are read for the related mail.
+const coreSubject = (s) => String(s || '').replace(/^\s*((re|fw|fwd)\s*:\s*)+/i, '').replace(/["()]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+
+async function ask(h, key, question, { apiKey, model, profile }) {
+  const data = store.getTriage();
+  const t = data.threads[key];
+  if (!t) throw new Error('That thread is no longer in the list. Check the inbox again.');
+  const q = String(question || '').trim().slice(0, 1000);
+  if (!q) throw new Error('Type a question first.');
+  h.progress({ text: `Reading "${t.subject || '(no subject)'}"…`, done: 0, total: 3 });
+  const w = reader.openReader(h.partitionFor(t.account));
+  let thread = null;
+  const related = [];
+  try {
+    try {
+      const r = await reader.readThread(w, t.thread, { subject: t.subject, wasUnread: t.unread });
+      thread = r.messages;
+    } catch { /* fall back to the preview line */ }
+    h.progress({ text: 'Looking for related mail…', done: 1, total: 3 });
+    const domain = String(t.from).split('@').pop();
+    const searches = [
+      t.from && `from:(${t.from}) newer_than:60d`,
+      domain && !PUBLIC.has(domain) && `from:(@${domain}) newer_than:60d`,
+      t.from && `in:sent to:(${t.from}) newer_than:60d`,
+      coreSubject(t.subject) && `subject:(${coreSubject(t.subject)}) newer_than:60d`,
+    ].filter(Boolean);
+    const seen = new Set([t.thread]);
+    for (const query of searches) {
+      if (h.cancelled()) break;
+      try {
+        const { rows } = await reader.search(w, query, { maxPages: 1, isCancelled: h.cancelled });
+        for (const row of rows.slice(0, 12)) {
+          if (!row.thread || seen.has(row.thread)) continue;
+          seen.add(row.thread);
+          related.push({ from: row.people.map((p) => p.name || p.email).join(', '), subject: row.subject, snippet: row.snippet, when: row.when, sent: query.startsWith('in:sent') });
+        }
+      } catch { /* a search that fails just adds nothing */ }
+    }
+  } finally {
+    if (!w.isDestroyed()) w.destroy();
+  }
+  h.progress({ text: 'Claude is answering…', done: 2, total: 3 });
+  const msgs = (thread || []).map((m) => ({ who: m.name && m.name !== m.from ? `${m.name} <${m.from}>` : m.from, when: m.when, text: cleanEmailText(m.text, { maxChars: 5000 }) })).filter((m) => m.text);
+  const { parsed, cost } = await ai.askAboutThread({ apiKey, model, profile }, {
+    question: q, account: `${t.accountLabel}${t.me ? ` (${t.me})` : ''}`, subject: t.subject, from: `${t.fromName || ''} <${t.from}>`,
+    when: t.when, messages: msgs, preview: t.snippet, summary: t.result?.summary || '', related: related.slice(0, 40),
+  });
+  h.spend(cost);
+  if (!parsed) throw new Error("Claude didn't answer that one. Try rephrasing it.");
+  const entry = {
+    q, answer: parsed.answer, status: parsed.status, at: new Date().toISOString(), cost,
+    sources: (parsed.sources || []).map((s) => {
+      const m = /^r(\d+)$/.exec(s.ref);
+      const r = m ? related[Number(m[1]) - 1] : null;
+      return { label: r ? `${r.sent ? 'You sent' : r.from}: ${r.subject || '(no subject)'}${r.when ? ` (${r.when})` : ''}` : 'This thread', quote: s.quote };
+    }).slice(0, 4),
+    readFull: !!msgs.length, relatedCount: related.length,
+  };
+  t.asks = [...(t.asks || []), entry].slice(-3);
+  store.saveTriage();
+  return entry;
+}
+
 // ---------- What the UI sees ----------
 function uiTriage(model) {
   const data = store.getTriage();
@@ -419,12 +530,13 @@ function uiTriage(model) {
     key: t.key, account: t.account, accountLabel: t.accountLabel, thread: t.thread, subject: t.subject,
     from: t.from, fromName: t.fromName, when: t.when, snippet: t.snippet, unread: t.unread,
     bucket: bucketOf(t), movedByYou: !!(t.userBucket && t.userBucketSig === t.sig),
-    keyPerson: !!t.rule?.key, ruleWhy: t.rule?.why || '', ruleKey: t.ruleKey,
+    keyPerson: !!t.rule?.key, ruleWhy: t.rule?.why || '', ruleKey: t.ruleKey, filtered: t.rule?.action === 'skip',
+    asks: t.asks || [], fromYou: !!t.me && t.from === t.me,
     done: t.done === t.sig, result: t.result?.sig === t.sig ? t.result : null,
   }));
   const todo = pending();
   return {
-    checkedAt: data.checkedAt, days: data.days, unreadOnly: data.unreadOnly, fullText: data.fullText,
+    checkedAt: data.checkedAt, days: data.days, unreadOnly: data.unreadOnly, fullText: data.fullText, capUSD: data.capUSD || 2,
     accounts: data.accounts, threads: list, pending: todo.length,
     estimateUSD: ai.estimateTriage(model, data.fullText ? todo.length : 0, data.fullText ? 0 : todo.length),
     proposals: Object.values(data.proposals || {}).filter((p) => p.status === 'open'),
@@ -432,4 +544,4 @@ function uiTriage(model) {
   };
 }
 
-module.exports = { check, summarize, suggest, acceptProposal, dismissProposal, move, markDone, uiTriage, pending, DAYS, BUCKET_LABEL };
+module.exports = { check, summarize, suggest, ask, acceptProposal, dismissProposal, move, markDone, uiTriage, pending, DAYS, BUCKET_LABEL };

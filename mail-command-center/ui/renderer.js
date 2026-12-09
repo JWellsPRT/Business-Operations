@@ -562,7 +562,7 @@ let rulesLimit = 150;
 const VERDICTS = { skip: 'Skip', skip_unless: 'Skip unless…', triage: 'Always triage' };
 const money = (n) => (n < 0.01 && n > 0 ? '<$0.01' : `$${n.toFixed(2)}`);
 
-const JOB_TEXT = { scan: 'Scanning mailboxes…', review: 'Claude is reviewing…', check: 'Checking inboxes…', summarize: 'Claude is triaging…' };
+const JOB_TEXT = { scan: 'Scanning mailboxes…', review: 'Claude is reviewing…', check: 'Checking inboxes…', summarize: 'Claude is triaging…', ask: 'Claude is answering…' };
 function agentSubtitle() {
   if (!agent) return '';
   if (agentJob) return JOB_TEXT[agentJob.kind] || 'Working…';
@@ -706,7 +706,8 @@ function shortWhen(w) {
 function fillTriageControls() {
   const tr = agent.triage;
   $('#tri-unread').value = tr.unreadOnly === false ? '0' : '1';
-  $('#tri-days').value = String(tr.days || 7);
+  $('#tri-days').value = String(tr.days ?? 7);
+  $('#tri-cap').value = String(tr.capUSD);
   $('#tri-full').checked = tr.fullText !== false;
   const hour = $('#daily-hour');
   if (!hour.options.length) {
@@ -734,7 +735,11 @@ function renderTriage() {
   $('#tri-run').hidden = busy || !tr.pending;
   $('#tri-run').disabled = !agent.settings.hasKey;
   $('#tri-run').title = agent.settings.hasKey ? '' : 'Add your API key in Setup first';
-  $('#tri-run').textContent = `Summarize ${tr.pending} with Claude (about ${money(tr.estimateUSD)})`;
+  $('#tri-cap-row').hidden = $('#tri-run').hidden;
+  const cap = Number($('#tri-cap').value) || Infinity;
+  $('#tri-run').textContent = tr.estimateUSD > cap
+    ? `Summarize the most important of ${tr.pending} with Claude (all would be about ${money(tr.estimateUSD)})`
+    : `Summarize ${tr.pending} with Claude (about ${money(tr.estimateUSD)})`;
   const prog = $('#tri-progress');
   prog.hidden = !mine;
   if (mine) {
@@ -807,11 +812,17 @@ function triItem(t) {
       <button class="t-open">Open</button>
       <button class="t-done"></button>
       <select class="t-move"><option value="">Move to…</option></select>
-    </div>`;
+      <button class="t-asktoggle">✦ Ask Claude</button>
+    </div>
+    <div class="task" hidden>
+      <div class="tchips"></div>
+      <div class="tqrow"><input class="tq" type="search" placeholder="Ask anything about this email, e.g. did Andy get an answer?" /><button class="t-ask primary">Ask</button></div>
+    </div>
+    <div class="tanswer" hidden></div>`;
   const acct = state.accounts.find((a) => a.id === t.account);
   el.querySelector('.dot').style.background = acct?.color || '#888';
   el.querySelector('.acct').textContent = t.accountLabel;
-  el.querySelector('.from').textContent = t.fromName || t.from;
+  el.querySelector('.from').textContent = t.fromYou ? 'You' : t.fromName || t.from;
   el.querySelector('.from').title = t.from;
   el.querySelector('.when').textContent = shortWhen(t.when);
   const meta = el.querySelector('.tmeta');
@@ -826,6 +837,7 @@ function triItem(t) {
   el.querySelector('.tact').hidden = !r?.action;
   const why = el.querySelector('.twhy');
   if (t.bucket === 'skipped') why.textContent = `Skipped: ${t.ruleWhy}`;
+  else if (t.filtered && !r) why.textContent = `Your filters skipped this (${t.ruleWhy}); you moved it here. It will be summarized next time.`;
   else if (r) {
     why.textContent = r.why;
     if (r.evidence) {
@@ -857,7 +869,84 @@ function triItem(t) {
     mv.appendChild(o);
   }
   mv.onchange = async () => { if (!mv.value) return; agent = await window.mcc.agent.triageMove(t.key, mv.value); render(); };
+  wireAsk(el, t);
   return el;
+}
+
+// ---------- Ask Claude about one email ----------
+const QUICK_ASKS = [
+  ['Taken care of?', 'Has this been taken care of? Check for a later confirmation, my reply, or a reminder that it is still pending.'],
+  ['What do they want?', 'What exactly is being asked of me, by whom, and by when?'],
+  ['Draft a reply', 'Draft a short reply from me.'],
+];
+const ASK_STATUS = { done: ['done', 'Taken care of'], not_done: ['not-done', 'Not done yet'], unclear: ['unclear', 'Unclear'] };
+let askingKey = null;
+const askOpen = new Set();
+const askDrafts = new Map(); // what you've typed, kept across re-renders
+
+function wireAsk(el, t) {
+  const box = el.querySelector('.task');
+  const toggle = el.querySelector('.t-asktoggle');
+  box.hidden = !askOpen.has(t.key) && askingKey !== t.key;
+  toggle.onclick = () => { if (askOpen.has(t.key)) askOpen.delete(t.key); else askOpen.add(t.key); box.hidden = !askOpen.has(t.key); if (!box.hidden) box.querySelector('.tq').focus(); };
+  const input = box.querySelector('.tq');
+  const go = async (question) => {
+    if (!question.trim() || agentJob) return;
+    askingKey = t.key;
+    askOpen.add(t.key);
+    agentJob = { kind: 'ask', text: 'Starting…', done: 0, total: 1 };
+    render();
+    agent = await window.mcc.agent.ask(t.key, question);
+    askingKey = null;
+    if (agent.warning) alert(agent.warning);
+    render();
+  };
+  const chips = box.querySelector('.tchips');
+  for (const [label, q] of QUICK_ASKS) {
+    const b = document.createElement('button');
+    b.textContent = label;
+    b.disabled = !!agentJob || !agent.settings.hasKey;
+    b.onclick = () => go(q);
+    chips.appendChild(b);
+  }
+  input.value = askDrafts.get(t.key) || '';
+  input.oninput = () => askDrafts.set(t.key, input.value);
+  input.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); askDrafts.delete(t.key); go(input.value); } };
+  box.querySelector('.t-ask').disabled = !!agentJob || !agent.settings.hasKey;
+  box.querySelector('.t-ask').onclick = () => { askDrafts.delete(t.key); go(input.value); };
+
+  const out = el.querySelector('.tanswer');
+  if (askingKey === t.key) {
+    out.hidden = false;
+    out.innerHTML = '<div class="asking"></div>';
+    out.querySelector('.asking').textContent = `✦ ${agentJob?.text || 'Claude is looking…'}`;
+    return;
+  }
+  const a = t.asks[t.asks.length - 1];
+  if (!a) return;
+  out.hidden = false;
+  out.innerHTML = `
+    <div class="ahead"><span class="aq"></span><span class="astatus"></span></div>
+    <div class="atext"></div>
+    <ul class="asrc"></ul>
+    <div class="ameta"><span></span><button class="a-copy">Copy</button><button class="a-done" hidden>Mark done</button></div>`;
+  out.querySelector('.aq').textContent = `✦ ${QUICK_ASKS.find(([, q]) => q === a.q)?.[0] || a.q}`;
+  const st = ASK_STATUS[a.status];
+  if (st) { const b = out.querySelector('.astatus'); b.className = `astatus tbadge ${st[0]}`; b.textContent = st[1]; }
+  out.querySelector('.atext').textContent = a.answer;
+  const ul = out.querySelector('.asrc');
+  for (const src of a.sources || []) {
+    const li = document.createElement('li');
+    const q = document.createElement('q');
+    q.textContent = src.quote;
+    li.append(`${src.label}: `, q);
+    ul.appendChild(li);
+  }
+  out.querySelector('.ameta span').textContent = `${a.readFull ? 'Read the whole thread' : 'Thread preview only'} · checked ${a.relatedCount} related email${a.relatedCount === 1 ? '' : 's'} · ${money(a.cost || 0)} · ${new Date(a.at).toLocaleString()}`;
+  out.querySelector('.a-copy').onclick = () => navigator.clipboard.writeText(a.answer).catch(() => {});
+  const md = out.querySelector('.a-done');
+  md.hidden = a.status !== 'done' || t.done;
+  md.onclick = async () => { agent = await window.mcc.agent.triageDone(t.key, true); render(); };
 }
 
 const CHANGE_TEXT = {
@@ -878,8 +967,9 @@ function renderProposals() {
       <div class="pwhy"></div>
       <details><summary>Examples</summary><ul></ul></details>
       <div class="pbtns"><button class="primary p-accept">Accept</button><button class="p-dismiss">Dismiss</button></div>`;
-    el.querySelector('.pkind').textContent = p.kind === 'sender' ? (p.target.startsWith('*@') ? 'Sender domain' : 'Sender') : 'Person';
-    el.querySelector('.ptarget').textContent = p.target.startsWith('*@') ? `any address at ${p.target.slice(2)}` : p.target;
+    el.querySelector('.pkind').textContent = p.kind === 'subject' ? 'Emails from' : p.kind === 'sender' ? (p.target.startsWith('*@') ? 'Sender domain' : 'Sender') : 'Person';
+    el.querySelector('.ptarget').textContent = (p.target.startsWith('*@') ? `any address at ${p.target.slice(2)}` : p.target)
+      + (p.kind === 'subject' ? ` with a subject containing ${p.subjectHas.map((x) => `"${x}"`).join(' or ')}` : '');
     el.querySelector('.pnow').textContent = p.current;
     el.querySelector('.pnew').textContent = `${CHANGE_TEXT[p.change]}${p.change === 'skip_unless' ? `: ${p.phrases.join(', ')}` : ''}${p.role ? ` (${p.role})` : ''}`;
     el.querySelector('.pwhy').textContent = `${p.reason}${p.confidence === 'low' ? ' · low confidence' : ''}`;
@@ -905,11 +995,12 @@ $('#tri-check').onclick = async () => {
 $('#tri-run').onclick = async () => {
   agentJob = { kind: 'summarize', text: 'Starting…', done: 0, total: 1 };
   render();
-  agent = await window.mcc.agent.triageRun();
+  agent = await window.mcc.agent.triageRun(Number($('#tri-cap').value));
   if (agent.warning) alert(agent.warning);
   render();
 };
 $('#tri-cancel').onclick = () => window.mcc.agent.cancel();
+$('#tri-cap').oninput = () => renderTriage();
 const saveDaily = async () => {
   agent = await window.mcc.agent.daily({
     enabled: $('#daily-on').checked, hour: Number($('#daily-hour').value), maxUSD: Number($('#daily-max').value),
@@ -1152,7 +1243,8 @@ function ruleRow(x) {
     <input type="checkbox" class="approve" title="Approved: this rule is used" />
     <details><summary>Recent subjects</summary><ul></ul></details>`;
   row.querySelector('.name').textContent = x.names[0] || x.key;
-  row.querySelector('.addr').textContent = x.key.startsWith('*@') ? `any address at ${x.key.slice(2)}` : x.key;
+  row.querySelector('.addr').textContent = x.kind === 'subject' ? `from ${x.sender}; everything else from them is still read`
+    : x.key.startsWith('*@') ? `any address at ${x.key.slice(2)}` : x.key;
   const opened = x.count - x.unread;
   row.querySelector('.stats').textContent = [
     `${x.count} email${x.count === 1 ? '' : 's'}`, `opened ${opened}`,

@@ -53,8 +53,19 @@ MAIL.a['in:inbox'] = [
   tRow('aaaa03', 'no-reply@shopify.com', 'Shopify', 'Payout failed for Pacific Rim', 'We could not deposit your payout', false),
   tRow('aaaa04', 'news@brand.com', 'Brand Co', 'Sale 99: 40% off', 'Shop the collection now', true),
   tRow('aaaa05', 'technology@example.com', 'Technology', 'Monthly Water Usage Update', 'Usage report', false),
+  // Automated reports sent from your own address, plus a real email from it
+  tRow('aaaa06', 'a@example.com', 'me', 'SSB: no site changes in the last 24 hours', 'The site monitor reported no changes', false),
+  tRow('aaaa07', 'a@example.com', 'me', 'SSB check: no site changes (catalog)', 'No shopper-facing problems', false),
+  tRow('aaaa08', 'a@example.com', 'me', 'SSB: no site changes in 24 hours', 'No theme changes', false),
+  tRow('aaaa0a', 'a@example.com', 'me', 'Quote for the Haas probe', 'Forwarding the Renishaw quote', false),
 ];
+MAIL.a['in:sent to:(customer@buyer.com)'] = [tRow('aaaa09', 'customer@buyer.com', 'Pat Buyer', 'RE: Order arrived damaged', 'Replacement top shipped today, tracking 1Z999', false)];
+const ownThread = (subject, body) => ({ subject, messages: [{ id: `m-${subject.length}-${body.length}`, email: 'a@example.com', name: 'me', body }] });
 const THREADS = {
+  aaaa06: ownThread('SSB: no site changes in the last 24 hours', 'The site monitor reported no changes.'),
+  aaaa07: ownThread('SSB check: no site changes (catalog)', 'No shopper-facing problems.'),
+  aaaa08: ownThread('SSB: no site changes in 24 hours', 'No theme changes.'),
+  aaaa0a: ownThread('Quote for the Haas probe', 'Forwarding the Renishaw quote for the probe.'),
   aaaa01: { subject: 'Order arrived damaged', messages: [
     { id: 'm1', email: 'customer@buyer.com', name: 'Pat Buyer', body: 'Hi, my order #4411 arrived with a cracked top. Can you send a replacement?\n\nOn Mon, Dec 1, 2026 at 9:00 AM Shop <shop@x.com> wrote:\n> OLD QUOTED TEXT about shipping' },
   ] },
@@ -83,7 +94,7 @@ function draw() {
   }
   const m = decodeURIComponent(location.hash).match(/^#search\\/(.*?)(?:\\/p(\\d+))?$/);
   if (!m) { document.getElementById('app').innerHTML = '<div role="listitem"><a href="#inbox" aria-label="Inbox">Inbox</a></div>'; return; }
-  const key = Object.keys(DATA).find((k) => m[1].startsWith(k));
+  const key = Object.keys(DATA).filter((k) => m[1].startsWith(k)).sort((x, y) => y.length - x.length)[0];
   const all = key ? DATA[key] : [];
   const page = Number(m[2] || 1);
   const rows = all.slice((page - 1) * 50, page * 50);
@@ -130,14 +141,19 @@ const server = http.createServer((req, res) => {
     const people = [...prompt.matchAll(/<person id="(p\d+)">\naddress: (\S+)/g)].map(([, id, addr]) => ({ id, ...tierFor(addr) }));
     const threads = [...prompt.matchAll(/<thread id="(t\d+)">[\s\S]*?subject: (.*)/g)].map(([, id, subject]) => ({
       id, summary: `Summary of ${subject}`, action: subject.includes('damaged') ? 'Send Pat a replacement top' : '', why: 'test',
-      bucket: /damaged|Haas|Payout/.test(subject) ? 'needs_you' : 'fyi',
+      bucket: /no site changes/.test(subject) ? 'low' : /damaged|Haas|Payout/.test(subject) ? 'needs_you' : 'fyi',
       evidence: subject.includes('damaged') ? 'arrived with a cracked top' : subject.includes('Haas') ? 'this sentence is not in the email' : '',
       urgency: subject.includes('damaged') ? 'today' : 'none', confidence: 'high',
     }));
     const proposals = [...prompt.matchAll(/<candidate id="(c\d+)">\n[^:]+: (\S+)/g)].map(([, id, target]) => (
-      target === 'customer@buyer.com' ? { id, change: 'key', phrases: [], role: 'wholesale customer', reason: 'Customer with an order problem', confidence: 'high' }
-        : { id, change: 'keep', phrases: [], role: '', reason: '', confidence: 'high' }));
-    const answer = threads.length ? { threads } : prompt.includes('<candidate') ? { proposals } : people.length ? { people } : { senders };
+      target === 'customer@buyer.com' ? { id, change: 'key', phrases: [], subject_has: [], role: 'wholesale customer', reason: 'Customer with an order problem', confidence: 'high' }
+        : target === 'a@example.com' && prompt.includes('PROTECTED') ? { id, change: 'skip', phrases: [], subject_has: ['No site changes'], role: '', reason: 'Routine site monitor reports', confidence: 'high' }
+          : { id, change: 'keep', phrases: [], subject_has: [], role: '', reason: '', confidence: 'high' }));
+    const asked = prompt.startsWith('Question:') ? {
+      answer: 'Yes. You replied on Dec 9 that the replacement top shipped.', status: 'done',
+      sources: [{ ref: 'r1', quote: 'Replacement top shipped today' }],
+    } : null;
+    const answer = asked || threads.length ? asked || { threads } : prompt.includes('<candidate') ? { proposals } : people.length ? { people } : { senders };
     res.setHeader('content-type', 'application/json');
     res.end(JSON.stringify({
       id: 'msg_test', type: 'message', role: 'assistant', model: json.model, stop_reason: 'end_turn', stop_sequence: null,
@@ -268,7 +284,7 @@ app.whenReady().then(async () => {
   await ui(`document.querySelector('#tri-check').click()`); await sleep(500); await waitIdle();
   const t1 = (await ui('window.mcc.agent.get()')).triage;
   const tb = Object.fromEntries(t1.threads.map((t) => [t.thread, t]));
-  check('check reads the inbox and applies filters', t1.threads.length === 5 && tb.aaaa04.bucket === 'skipped' && tb.aaaa05.bucket === 'skipped' && t1.pending === 3,
+  check('check reads the inbox and applies filters', t1.threads.length === 9 && tb.aaaa04.bucket === 'skipped' && tb.aaaa05.bucket === 'skipped' && t1.pending === 7,
     JSON.stringify(t1.threads.map((t) => [t.thread, t.bucket, t.ruleWhy])));
   check('critical phrase gets past a skip-unless rule', tb.aaaa03.bucket === null && /payout failed/.test(tb.aaaa03.ruleWhy));
   check('signed-out account reported', t1.accounts.c?.status === 'error');
@@ -289,10 +305,19 @@ app.whenReady().then(async () => {
   check('needs-you list shows the customer first', (await ui(`document.querySelector('.tri-needs_you .titem').dataset.key`)) === 'a:aaaa01'
     && (await ui(`document.querySelector('.tri-needs_you .titem .tbadge.today') !== null`)));
   check('unverified quote is flagged', (await ui(`document.querySelector('[data-key="a:aaaa02"] .warn') !== null`)));
-  check('suggestion for a new person', t2.proposals.length === 1 && t2.proposals[0].target === 'customer@buyer.com' && t2.proposals[0].change === 'key');
-  await ui(`document.querySelector('#proposals-list .p-accept').click()`); await sleep(500);
+  const personProp = t2.proposals.find((p) => p.kind === 'person');
+  const subjProp = t2.proposals.find((p) => p.kind === 'subject');
+  check('suggestion for a new person', t2.proposals.length === 2 && personProp?.target === 'customer@buyer.com' && personProp.change === 'key', JSON.stringify(t2.proposals.map((p) => [p.kind, p.target])));
+  check('your own address gets a subject filter, not a sender skip', subjProp?.target === 'a@example.com' && subjProp.subjectHas.join() === 'no site changes'
+    && !t2.proposals.some((p) => p.kind === 'sender' && p.target === 'a@example.com'));
+  await ui(`document.querySelector('#proposals-list [data-id="${personProp.id}"] .p-accept').click()`); await sleep(500);
   const a7 = await ui('window.mcc.agent.get()');
-  check('accepting a suggestion updates your people', a7.people.find((p) => p.email === 'customer@buyer.com')?.tier === 'key' && a7.triage.proposals.length === 0);
+  check('accepting a suggestion updates your people', a7.people.find((p) => p.email === 'customer@buyer.com')?.tier === 'key' && a7.triage.proposals.length === 1);
+  await ui(`document.querySelector('#proposals-list [data-id="${subjProp.id}"] .p-accept').click()`); await sleep(500);
+  const a8 = (await ui('window.mcc.agent.get()')).triage;
+  const own = (id) => a8.threads.find((t) => t.thread === id);
+  check('subject filter skips only the reports', own('aaaa06').bucket === 'skipped' && own('aaaa07').bucket === 'skipped' && own('aaaa0a').bucket !== 'skipped' && own('aaaa0a').bucket !== null
+    && /subject filter/.test(own('aaaa06').ruleWhy));
   await ui(`document.querySelector('[data-key="a:aaaa03"] .t-move').value = 'fyi'; document.querySelector('[data-key="a:aaaa03"] .t-move').dispatchEvent(new Event('change'))`); await sleep(500);
   await ui(`document.querySelector('[data-key="a:aaaa02"] .t-done').click()`); await sleep(500);
   const t3 = (await ui('window.mcc.agent.get()')).triage;
@@ -302,6 +327,24 @@ app.whenReady().then(async () => {
   await ui(`document.querySelector('#tri-check').click()`); await sleep(500); await waitIdle();
   const t4 = (await ui('window.mcc.agent.get()')).triage;
   check('unchanged threads are not summarized again', t4.pending === 0 && requests.length === before2 && t4.threads.find((t) => t.thread === 'aaaa01').result);
+  // Ask Claude about one email
+  await ui(`document.querySelector('[data-key="a:aaaa01"] .t-asktoggle').click()`); await sleep(200);
+  check('ask box opens with quick questions', (await ui(`document.querySelectorAll('[data-key="a:aaaa01"] .tchips button').length`)) === 3);
+  const before3 = requests.length;
+  await ui(`document.querySelector('[data-key="a:aaaa01"] .tchips button').click()`); await sleep(500); await waitIdle();
+  const askReq = requests.slice(before3).find((r) => r.body.messages[0].content.startsWith('Question:'));
+  const askText = askReq?.body.messages[0].content || '';
+  check('ask sends the thread and related mail', askText.includes('taken care of') && askText.includes('cracked top') && askText.includes('SENT BY THE PERSON') && askText.includes('Replacement top shipped'));
+  const t5 = (await ui('window.mcc.agent.get()')).triage.threads.find((t) => t.thread === 'aaaa01');
+  check('answer saved with status and source', t5.asks[0]?.status === 'done' && /^You sent: RE: Order arrived damaged/.test(t5.asks[0].sources[0]?.label));
+  check('answer shown on the email', /replacement top shipped/.test(await ui(`document.querySelector('[data-key="a:aaaa01"] .tanswer .atext').textContent`))
+    && (await ui(`document.querySelector('[data-key="a:aaaa01"] .tanswer .astatus').textContent`)) === 'Taken care of'
+    && !(await ui(`document.querySelector('[data-key="a:aaaa01"] .a-done').hidden`)));
+  check('reading the thread to answer keeps it unread', markedUnread.filter((x) => x === 'aaaa01').length === 2);
+  // A skipped thread you move gets summarized next time
+  await ui(`document.querySelector('.tri-skipped').open = true; const m = document.querySelector('[data-key="a:aaaa04"] .t-move'); m.value = 'needs_you'; m.dispatchEvent(new Event('change'))`); await sleep(500);
+  check('moved skipped thread is labelled and queued', /Your filters skipped this/.test(await ui(`document.querySelector('[data-key="a:aaaa04"] .twhy').textContent`))
+    && (await ui('window.mcc.agent.get()')).triage.pending === 1);
   await ui(`document.querySelector('#daily-on').checked = true; document.querySelector('#daily-on').dispatchEvent(new Event('change'))`); await sleep(300);
   check('daily run can be switched on', (await ui('window.mcc.agent.get()')).daily.enabled === true);
   check('no error popups', (await ui('window.__alerts.length')) === 0, JSON.stringify(await ui('window.__alerts')));

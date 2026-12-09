@@ -56,4 +56,11 @@ t('clean: long text is trimmed with a visible marker', () => {
   const out = cleanEmailText('x'.repeat(7000), { maxChars: 100 });
   assert.ok(out.endsWith('[… rest of this email trimmed]'));
 });
+t('subject filter: skips only matching subjects from that sender', () => {
+  const rules = { 'subj:jake@x.com:no site changes': { kind: 'subject', sender: 'jake@x.com', subjectHas: ['no site changes'], verdict: 'skip', approved: true } };
+  assert.equal(decide({ from: 'jake@x.com', subject: 'SSB: no site changes in 24 hours' }, rules).action, 'skip');
+  assert.equal(decide({ from: 'jake@x.com', subject: 'Quote for Andy' }, rules).action, 'triage');
+  assert.equal(decide({ from: 'jake@x.com', subject: 'Hello' }, rules).why, 'no rule for this sender');
+  assert.equal(decide({ from: 'jake@x.com', subject: 'No site changes; payment failed' }, rules).action, 'triage');
+});
 console.log(`\n${n} passed`);

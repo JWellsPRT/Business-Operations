@@ -36,11 +36,30 @@ function findPhrase(text, phrases) {
   return phrases.find((p) => p && t.includes(String(p).toLowerCase())) || null;
 }
 
+// Subject filters narrow a rule to some of a sender's email, e.g. automated
+// reports sent from your own address: { kind: 'subject', sender, subjectHas: [...] }.
+function subjectRule(msg, rules) {
+  const keys = [senderKey(msg.from), `*@${domainOf(msg.from)}`];
+  const subject = String(msg.subject || '').toLowerCase();
+  return Object.values(rules).find((r) => r.kind === 'subject' && r.approved && keys.includes(r.sender)
+    && (r.subjectHas || []).some((p) => p && subject.includes(p))) || null;
+}
+
 // decide({ from, subject, snippet }, rules, people) → { action: 'skip'|'triage', why, key? }
-// People you've tiered come first: key and normal people are always read;
-// a person you've confirmed as noise is skipped like a skip rule.
+// An approved subject filter comes first (it's the narrowest rule). Then people
+// you've tiered: key and normal people are always read; a person you've
+// confirmed as noise is skipped like a skip rule. Then whole-sender rules.
 function decide(msg, rules, people = {}) {
   const text = `${msg.subject || ''} ${msg.snippet || ''}`;
+  const sub = subjectRule(msg, rules);
+  if (sub) {
+    const critical = findPhrase(text, ALWAYS_TRIAGE);
+    if (critical) return { action: 'triage', why: `mentions "${critical}"` };
+    if (sub.verdict === 'triage') return { action: 'triage', why: 'subject filter: always read' };
+    const hit = sub.verdict === 'skip_unless' && findPhrase(text, sub.importantWhen || []);
+    if (hit) return { action: 'triage', why: `mentions "${hit}"` };
+    return { action: 'skip', why: `subject filter (${sub.subjectHas.map((p) => `"${p}"`).join(' or ')})` };
+  }
   const person = people[String(msg.from || '').trim().toLowerCase()];
   if (person?.tier === 'key') return { action: 'triage', why: 'key person', key: true };
   if (person?.tier === 'normal') return { action: 'triage', why: 'someone you work with' };
@@ -49,7 +68,7 @@ function decide(msg, rules, people = {}) {
     return critical ? { action: 'triage', why: `mentions "${critical}"` } : { action: 'skip', why: 'you marked this person as noise' };
   }
   const key = senderKey(msg.from);
-  const rule = rules[key] || rules[`*@${domainOf(msg.from)}`];
+  const rule = [rules[key], rules[`*@${domainOf(msg.from)}`]].find((r) => r && r.kind !== 'subject');
   if (!rule) return { action: 'triage', why: 'no rule for this sender' };
   if (!rule.approved) return { action: 'triage', why: 'rule not approved yet' };
   if (rule.verdict === 'triage') return { action: 'triage', why: 'sender is always triaged' };

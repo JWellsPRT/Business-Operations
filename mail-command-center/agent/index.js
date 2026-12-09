@@ -332,7 +332,7 @@ async function summarizeAndSuggest(maxUSD) {
   if (out.unreadProblem) notes.push("Couldn't find Gmail's \"Mark as unread\" button, so the remaining unread threads were judged from their preview line only. One thread may have been left marked as read.");
   if (out.readFailures) notes.push(`${out.readFailures} thread${out.readFailures === 1 ? '' : 's'} couldn't be opened and were judged from the preview line.`);
   if (out.unanswered) notes.push(`Claude didn't answer for ${out.unanswered}; run again to retry.`);
-  if (out.capped) notes.push(`${out.capped} left unsummarized to stay within the daily limit.`);
+  if (out.capped) notes.push(`Stopped at the $${maxUSD.toFixed(2)} limit: ${out.capped} thread${out.capped === 1 ? '' : 's'} not summarized yet (the most important went first). Run again to continue.`);
   return { ...out, warning: [out.error, ...notes].filter(Boolean).join(' ') || null };
 }
 
@@ -393,8 +393,20 @@ function init(c) {
     const out = await withJob('check', () => triage.check(hooks(), { days: Number(days), unreadOnly: !!unreadOnly, fullText: !!fullText }));
     return { ...uiState(), warning: out.error || out.warning || null };
   });
-  ipcMain.handle('agent:triage-run', async () => {
-    const out = await withJob('summarize', () => summarizeAndSuggest(Infinity));
+  ipcMain.handle('agent:triage-run', async (_e, { maxUSD } = {}) => {
+    const cap = Number(maxUSD);
+    const t = store.getTriage();
+    if (Number.isFinite(cap) && cap > 0 && cap <= 100) { t.capUSD = cap; store.saveTriage(); }
+    const out = await withJob('summarize', () => summarizeAndSuggest(Number.isFinite(cap) && cap > 0 ? cap : Infinity));
+    return { ...uiState(), warning: out.error || out.warning || null };
+  });
+  ipcMain.handle('agent:ask', async (_e, { key, question }) => {
+    const s = store.getSettings();
+    const apiKey = store.apiKey();
+    if (!apiKey) return { ...uiState(), warning: 'Add your Anthropic API key in Setup first.' };
+    const out = await withJob('ask', async () => {
+      await triage.ask(hooks(), String(key), String(question || ''), { apiKey, model: s.model, profile: profileText() });
+    });
     return { ...uiState(), warning: out.error || out.warning || null };
   });
   ipcMain.handle('agent:triage-move', (_e, { key, bucket }) => { triage.move(String(key), String(bucket)); return uiState(); });
