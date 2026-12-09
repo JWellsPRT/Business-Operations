@@ -23,6 +23,10 @@ Each account runs in its own isolated, persistent browser session, so every acco
 
 Accounts and settings are stored in `%APPDATA%\Mail Command Center` on Windows and `~/Library/Application Support/Mail Command Center` on macOS, and are kept when the app updates.
 
+## Keeping the browser engine current
+
+The app runs Gmail in Electron's built-in Chromium, so Electron must stay on a supported version (Electron supports its latest three major versions, about six months each). Check https://releases.electronjs.org every few months, update `electron` in `package.json`, run a dry run, and release. Running an outdated engine is a security risk and makes Google more likely to sign accounts out.
+
 ## Releasing an update
 
 1. Commit your change to `main`. You don't need to edit the version number.
@@ -49,7 +53,7 @@ Download `Mail-Command-Center-Setup-<version>.exe` and run it. It installs for y
 
 The app isn't code-signed, so Windows SmartScreen may say "Windows protected your PC" the first time. Click **More info**, then **Run anyway**. Auto-updates don't show this warning.
 
-### macOS 11 or later
+### macOS 13 (Ventura) or later
 
 1. Download the disk image for your Mac:
    - **Apple Silicon** (M1, M2, M3, M4…): `Mail-Command-Center-<version>-mac-arm64.dmg`

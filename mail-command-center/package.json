@@ -10,7 +10,7 @@
   },
   "devDependencies": {
     "@electron/fuses": "^1.8.0",
-    "electron": "33.2.1",
+    "electron": "45.6.2",
     "electron-builder": "^25.1.8",
     "resedit": "^2.0.3"
   },

@@ -114,6 +114,14 @@ jobs:
           grep -qi "repo: ${{ github.event.repository.name }}" dist/win-unpacked/resources/app-update.yml
           npx @electron/fuses read --app "dist/win-unpacked/Mail Command Center.exe" | tee fuses.txt
           grep -q "EnableCookieEncryption is Enabled" fuses.txt
+      - name: Start the app once (smoke test)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "dist/win-unpacked/Mail Command Center.exe" -PassThru
+          Start-Sleep -Seconds 20
+          if ($p.HasExited) { Write-Error "The Windows app exited on startup (exit code $($p.ExitCode))"; exit 1 }
+          Write-Output "app is running"
+          Stop-Process -Id $p.Id -Force
       - uses: actions/upload-artifact@v6
         with:
           name: windows
