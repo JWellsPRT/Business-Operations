@@ -3,8 +3,8 @@
 // Passwords are encrypted with Electron's safeStorage. On Windows that is DPAPI,
 // tied to your Windows login (the same protection Chrome uses for saved
 // passwords). Only ciphertext is written to disk, and the decrypted password
-// never goes to the app's UI. It is typed only into Google's own sign-in
-// page (https://accounts.google.com).
+// never goes to the app's UI. It is entered only into Google's own sign-in
+// page (https://accounts.google.com), and only into this account's own page.
 
 const { app, safeStorage } = require('electron');
 const path = require('path');
@@ -61,33 +61,70 @@ function reveal(id) {
   return { email: c.email, password };
 }
 
-// Runs in the sign-in page: focuses the first visible, empty email or password
-// field and reports which kind it is. Values are never passed into the page's
-// JavaScript; they are typed with insertText, as if from the keyboard.
-const PROBE = `(() => {
+// These run in the sign-in page in an isolated world: they share the page's
+// DOM but none of its JavaScript, so Google's scripts can't see this code.
+// They work whether or not the account is on screen or has keyboard focus.
+const FIELD_JS = `
   const vis = (el) => { const r = el.getBoundingClientRect();
     return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden'
       && el.getAttribute('aria-hidden') !== 'true'; };
   const pick = (sel) => [...document.querySelectorAll(sel)]
     .find((el) => vis(el) && !el.disabled && !el.readOnly && !el.value);
-  const pw = pick('input[type=password]:not([name=hiddenPassword])');
-  if (pw) { pw.focus(); return 'password'; }
-  const em = pick('input[type=email], input#identifierId');
-  if (em) { em.focus(); return 'email'; }
+  const field = (kind) => kind === 'password'
+    ? pick('input[type=password]:not([name=hiddenPassword])')
+    : pick('input[type=email], input#identifierId');`;
+
+// Which empty field is showing: 'password', 'email' or null.
+const PROBE = `(() => {${FIELD_JS}
+  return field('password') ? 'password' : field('email') ? 'email' : null;
+})()`;
+
+// Put a value in that field the way password managers do: set it, then tell
+// the page it changed. Returns true if the field now holds the value.
+const fillJS = (kind, value) => `(() => {${FIELD_JS}
+  const el = field(${JSON.stringify(kind)});
+  if (!el) return false;
+  el.focus();
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ${JSON.stringify(value)});
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+  return el.value === ${JSON.stringify(value)};
+})()`;
+
+// Click Google's Next button (or submit the form). Returns what it used.
+const SUBMIT_JS = `(() => {
+  const shown = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const next = document.querySelector('#identifierNext button, #passwordNext button, #identifierNext, #passwordNext');
+  if (next && shown(next)) { next.click(); return 'next'; }
+  const byText = [...document.querySelectorAll('button, [role=button]')].find((b) => shown(b) && /^\\s*next\\s*$/i.test(b.textContent));
+  if (byText) { byText.click(); return 'next'; }
+  const form = document.activeElement && document.activeElement.form;
+  if (form) { form.requestSubmit ? form.requestSubmit() : form.submit(); return 'form'; }
   return null;
 })()`;
+
+const ISOLATED_WORLD = 1001;
+const inPage = (wc, code) => wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code }], true);
 
 const onSignInPage = (wc) => {
   try { return new URL(wc.getURL()).origin === SIGNIN_ORIGIN; } catch { return false; }
 };
 
-// Fill the Google sign-in form for this account. It fills each step once
-// (email, then password) and does not press Next, so you stay in control and
-// a wrong password can't cause a retry loop.
-function attachAutofill(wc, id) {
+// Sign in to Google for this account with its saved email and password.
+// Each step (email, then password) is filled once per page. When automatic
+// sign-in is on, it then presses Enter, which is the same as clicking Next.
+//
+// Wrong passwords must never loop (repeated failures can lock an account), so
+// each step is submitted at most once per RESUBMIT_AFTER_MS for this page's
+// lifetime. After that the field is only filled and you press Next yourself.
+// 2-step verification is always left to you.
+const RESUBMIT_AFTER_MS = 10 * 60 * 1000;
+
+function attachAutofill(wc, id, { autoSubmit = () => false } = {}) {
   let timer = null;
   let busy = false;
-  const filled = new Set();
+  const filled = new Set();      // steps filled since the last full page load
+  const submittedAt = new Map(); // step -> time it was last submitted automatically
 
   const stop = () => { if (timer) clearInterval(timer); timer = null; };
   const tick = async () => {
@@ -97,13 +134,20 @@ function attachAutofill(wc, id) {
     try {
       const cred = reveal(id);
       if (!cred || (!cred.email && !cred.password)) return;
-      const kind = await wc.executeJavaScript(PROBE, true).catch(() => null);
+      const kind = await inPage(wc, PROBE).catch(() => null);
       if (!kind) return;
       const step = kind + new URL(wc.getURL()).pathname;
       const value = kind === 'email' ? cred.email : cred.password;
       if (!value || filled.has(step) || !onSignInPage(wc)) return;
       filled.add(step);
-      wc.insertText(value);
+      const ok = await inPage(wc, fillJS(kind, value)).catch(() => false);
+      if (!ok) { filled.delete(step); return; } // try again on the next tick
+      const last = submittedAt.get(step);
+      if (autoSubmit() && (!last || Date.now() - last > RESUBMIT_AFTER_MS)) {
+        submittedAt.set(step, Date.now());
+        await new Promise((r) => setTimeout(r, 400)); // let the page react to the new value
+        if (onSignInPage(wc)) await inPage(wc, SUBMIT_JS).catch(() => null);
+      }
     } finally {
       busy = false;
     }

@@ -95,6 +95,8 @@ const canOpenExternally = (u) => {
 };
 
 const linksGoToBrowser = () => state.openLinksInBrowser !== false; // on unless turned off
+const autoSignIn = () => state.autoSignIn !== false; // on unless turned off
+const signInOptions = { autoSubmit: autoSignIn };
 
 // Decide where a link opened from an account goes. Applied to the account's
 // view and to every window opened from it.
@@ -171,7 +173,7 @@ function createView(account) {
     if (isMain && code !== -3) send('account:update', { id: account.id, error: desc });
   });
 
-  creds.attachAutofill(wc, account.id);
+  creds.attachAutofill(wc, account.id, signInOptions);
   wc.loadURL(GMAIL_URL);
   view.setVisible(false);
   win.contentView.addChildView(view);
@@ -253,6 +255,12 @@ function buildMenu() {
         type: 'checkbox',
         checked: linksGoToBrowser(),
         click: (item) => { state.openLinksInBrowser = item.checked; save(); },
+      },
+      {
+        label: 'Sign In Automatically with Saved Passwords',
+        type: 'checkbox',
+        checked: autoSignIn(),
+        click: (item) => { state.autoSignIn = item.checked; save(); },
       },
       { role: 'togglefullscreen' },
       { type: 'separator' },
@@ -344,7 +352,7 @@ ipcMain.on('calendar:open', (_e, { id, day }) => {
     webPreferences: { partition: partitionFor(account.id), contextIsolation: true, sandbox: true },
   });
   handleLinks(child.webContents, account);
-  creds.attachAutofill(child.webContents, account.id);
+  creds.attachAutofill(child.webContents, account.id, signInOptions);
   child.loadURL(`${CALENDAR_URL}/day/${m[1]}/${Number(m[2])}/${Number(m[3])}`);
 });
 
