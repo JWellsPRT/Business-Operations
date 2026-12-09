@@ -1,0 +1,113 @@
+# Acts on Dependabot's Electron update pull requests for Mail Command Center.
+#
+#   After the CI workflow finishes on such a pull request:
+#     - tests failed            -> comment, leave it open (nothing is released)
+#     - patch/minor, passed     -> merge it and release the next patch version
+#                                  (e.g. 1.4.0 -> 1.4.1); every PC updates itself
+#     - major, passed           -> comment asking the owner to review and click Merge
+#   When the owner merges one by hand -> release it (a major bumps 1.4.x -> 1.5.0)
+#
+# Rules (update kind, next version) live in .github/scripts/mcc-electron-update.sh.
+# Safety checks before an automatic merge: the pull request is Dependabot's,
+# changes only mail-command-center/package.json and package-lock.json, and CI
+# passed on its current head commit.
+
+name: Mail Command Center updates
+
+on:
+  workflow_run:
+    workflows: ["Mail Command Center CI"]
+    types: [completed]
+  pull_request:
+    types: [closed]
+
+permissions:
+  contents: write       # merge the pull request
+  pull-requests: write  # comment
+  actions: write        # start the release workflow
+
+concurrency:
+  group: mcc-updates
+  cancel-in-progress: false
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  REPO: ${{ github.repository }}
+  RULES: .github/scripts/mcc-electron-update.sh
+  BRANCH_PREFIX: dependabot/npm_and_yarn/mail-command-center/electron
+
+jobs:
+  after-tests:
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      startsWith(github.event.workflow_run.head_branch, 'dependabot/npm_and_yarn/mail-command-center/electron')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5   # main, for the rules script; the PR's code is never run here
+      - name: Merge and release, or ask the owner
+        env:
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          set -euo pipefail
+          pr=$(gh pr list --repo "$REPO" --head "$HEAD_BRANCH" --state open --json number,title,author,headRefOid --jq '.[0] // empty')
+          [ -n "$pr" ] || { echo "No open pull request for $HEAD_BRANCH; nothing to do."; exit 0; }
+          num=$(jq -r .number <<<"$pr"); title=$(jq -r .title <<<"$pr")
+          author=$(jq -r .author.login <<<"$pr"); head=$(jq -r .headRefOid <<<"$pr")
+          echo "PR #$num: $title (by $author, head $head)"
+
+          [[ "$author" == "app/dependabot" || "$author" == "dependabot[bot]" || "$author" == "dependabot" ]] \
+            || { echo "::warning::PR #$num isn't from Dependabot ($author); not acting on it."; exit 0; }
+          [ "$head" = "$HEAD_SHA" ] \
+            || { echo "PR #$num has new commits since this test run; waiting for their tests."; exit 0; }
+          files=$(gh pr diff "$num" --repo "$REPO" --name-only | sort | tr '\n' ' ')
+          [ "$files" = "mail-command-center/package-lock.json mail-command-center/package.json " ] \
+            || { echo "::warning::PR #$num changes other files ($files); leaving it for a person."; exit 0; }
+          kind=$(bash "$RULES" kind "$title") || { echo "::warning::Not an Electron version bump; leaving it."; exit 0; }
+
+          if [ "$CONCLUSION" != "success" ]; then
+            gh pr comment "$num" --repo "$REPO" --body "❌ **Tests failed** on this Electron update ($CONCLUSION), so it won't be merged or released. Details: $RUN_URL. Your installed apps are unaffected."
+            exit 0
+          fi
+
+          if [ "$kind" = "major" ]; then
+            gh pr comment "$num" --repo "$REPO" --body "✅ **Tests passed.** This is a **major** Electron update, so it waits for you: review it and click **Merge pull request**. Merging releases it automatically and every PC updates itself. Test run: $RUN_URL"
+            exit 0
+          fi
+
+          latest=$(gh api "repos/$REPO/releases/latest" --jq .tag_name)
+          next=$(bash "$RULES" next-version "$latest" "$kind")
+          echo "Merging #$num ($kind) and releasing $next (after $latest)"
+          gh pr merge "$num" --repo "$REPO" --squash --delete-branch --match-head-commit "$HEAD_SHA"
+          gh workflow run mail-command-center-release.yml --repo "$REPO" --ref main -f version="$next" -f dry_run=false
+          gh pr comment "$num" --repo "$REPO" --body "✅ Tests passed. Merged automatically ($kind Electron update) and releasing **$next**. Installed apps will update themselves."
+          echo "Merged #$num and started release $next" >> "$GITHUB_STEP_SUMMARY"
+
+  after-manual-merge:
+    # A merge by the automation above uses GitHub's built-in token, which never
+    # triggers this event, so this only runs when a person merges.
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.merged == true &&
+      startsWith(github.event.pull_request.head.ref, 'dependabot/npm_and_yarn/mail-command-center/electron')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+      - name: Release it
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          NUM: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          kind=$(bash "$RULES" kind "$TITLE") || { echo "Not an Electron version bump; nothing to release."; exit 0; }
+          latest=$(gh api "repos/$REPO/releases/latest" --jq .tag_name)
+          next=$(bash "$RULES" next-version "$latest" "$kind")
+          echo "PR #$NUM merged by a person ($kind); releasing $next (after $latest)"
+          gh workflow run mail-command-center-release.yml --repo "$REPO" --ref main -f version="$next" -f dry_run=false
+          gh pr comment "$NUM" --repo "$REPO" --body "🚀 Releasing **$next** with this Electron update. Installed apps will update themselves."
+          echo "Started release $next" >> "$GITHUB_STEP_SUMMARY"

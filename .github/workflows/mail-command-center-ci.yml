@@ -1,0 +1,99 @@
+# Tests Mail Command Center on every proposed change (pull request), on pushes
+# to main, and on demand. Dependabot's Electron updates are released only if
+# this passes (see mail-command-center-updates.yml).
+#
+#   feature-test   the regression test (test/regress.js) against mock Google
+#                  pages: unread counts, links, saved passwords and automatic
+#                  sign-in, calendars
+#   build          Windows and macOS packages build, have their security fuses,
+#                  and start without crashing
+
+name: Mail Command Center CI
+
+on:
+  pull_request:
+    paths:
+      - 'mail-command-center/**'
+      - '.github/workflows/mail-command-center-*.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'mail-command-center/**'
+      - '.github/workflows/mail-command-center-*.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mcc-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  feature-test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mail-command-center
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mail-command-center/package-lock.json
+      - name: Install a virtual display and screenshot tool
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq xvfb imagemagick > /dev/null
+      - run: npm ci
+      - name: Run the feature test
+        run: xvfb-run -a -s "-screen 0 1600x1000x24" npm test
+
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: mail-command-center
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mail-command-center/package-lock.json
+      - run: npm ci
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          npx electron-builder --win --x64 --dir --publish never
+          npx @electron/fuses read --app "dist/win-unpacked/Mail Command Center.exe" | tee fuses.txt
+          grep -q "EnableCookieEncryption is Enabled" fuses.txt
+      - name: Start the app once (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "dist/win-unpacked/Mail Command Center.exe" -PassThru
+          Start-Sleep -Seconds 20
+          if ($p.HasExited) { Write-Error "The Windows app exited on startup (exit code $($p.ExitCode))"; exit 1 }
+          Write-Output "app is running"
+          Stop-Process -Id $p.Id -Force
+      - name: Build (macOS, Apple Silicon)
+        if: runner.os == 'macOS'
+        run: |
+          npx electron-builder --mac dir --arm64 --publish never
+          APP="dist/mac-arm64/Mail Command Center.app"
+          codesign --verify --deep --strict "$APP"
+          npx @electron/fuses read --app "$APP" | tee fuses.txt
+          grep -q "EnableCookieEncryption is Enabled" fuses.txt
+      - name: Start the app once (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          "dist/mac-arm64/Mail Command Center.app/Contents/MacOS/Mail Command Center" > smoke.log 2>&1 & PID=$!
+          sleep 20
+          if kill -0 $PID 2>/dev/null; then echo "app is running"; kill $PID; else cat smoke.log; echo "::error::The Mac app exited on startup"; exit 1; fi

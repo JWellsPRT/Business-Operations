@@ -1,0 +1,22 @@
+# Watches for new Electron versions for Mail Command Center and opens a pull
+# request for each one. What happens next is in
+# .github/workflows/mail-command-center-updates.yml:
+#   - security/patch updates (same major version) are tested, merged and
+#     released automatically;
+#   - major updates are tested, then wait for the owner to click Merge.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /mail-command-center
+    schedule:
+      interval: weekly
+      day: monday
+      time: "07:00"
+      timezone: America/Los_Angeles
+    allow:
+      - dependency-name: electron
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: "Mail Command Center"
+    labels:
+      - electron-update

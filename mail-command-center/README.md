@@ -23,9 +23,18 @@ Each account runs in its own isolated, persistent browser session, so every acco
 
 Accounts and settings are stored in `%APPDATA%\Mail Command Center` on Windows and `~/Library/Application Support/Mail Command Center` on macOS, and are kept when the app updates.
 
-## Keeping the browser engine current
+## Keeping the browser engine current (automatic)
 
-The app runs Gmail in Electron's built-in Chromium, so Electron must stay on a supported version (Electron supports its latest three major versions, about six months each). Check https://releases.electronjs.org every few months, update `electron` in `package.json`, run a dry run, and release. Running an outdated engine is a security risk and makes Google more likely to sign accounts out.
+The app runs Gmail in Electron's built-in Chromium, so Electron has to stay on a supported version. That's automated:
+
+1. **Dependabot** (`.github/dependabot.yml`) checks every Monday for a new Electron version and opens a pull request.
+2. **Tests** (`.github/workflows/mail-command-center-ci.yml`) run on it: the feature test in `test/regress.js` against mock Google pages, plus Windows and macOS builds that are started once to make sure they don't crash.
+3. **Then** (`.github/workflows/mail-command-center-updates.yml`):
+   - **Security/patch updates** (same major version, e.g. 45.6 → 45.7) are merged and released automatically as the next patch version (e.g. 1.4.0 → 1.4.1). Every PC updates itself.
+   - **Major updates** (e.g. 45 → 46, about every 8 weeks) wait for you. GitHub emails you about the pull request; when the tests have passed, a comment says so. Click **Merge pull request** and it's released automatically (e.g. 1.4.x → 1.5.0).
+   - **If tests fail**, nothing is merged or released, and a comment on the pull request says why.
+
+Run the feature test yourself with `npm test` (on Linux, inside `xvfb-run`).
 
 ## Releasing an update
 

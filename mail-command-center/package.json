@@ -6,7 +6,8 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "dist": "electron-builder --win --x64"
+    "dist": "electron-builder --win --x64",
+    "test": "electron test/regress.js --no-sandbox --disable-gpu --password-store=basic"
   },
   "devDependencies": {
     "@electron/fuses": "^1.8.0",
