@@ -2,6 +2,8 @@
 //   agent.json        – settings: model, "about you" text, the API key
 //                       (encrypted with safeStorage, like saved passwords)
 //   agent-senders.json – the last mailbox scan, the filter rules and your key people
+//   agent-triage.json  – triage results per thread (summaries are kept so a
+//                        thread is only summarized again when it changes)
 
 const { app, safeStorage } = require('electron');
 const path = require('path');
@@ -37,4 +39,8 @@ const getSenders = () => (senders ||= readJSON('agent-senders.json', { scannedAt
 const setSenders = (data) => { senders = data; writeJSON('agent-senders.json', senders, 0o600); };
 const saveSenders = () => writeJSON('agent-senders.json', getSenders(), 0o600);
 
-module.exports = { getSettings, saveSettings, setApiKey, apiKey, getSenders, setSenders, saveSenders };
+let triage = null; // { checkedAt, days, unreadOnly, accounts, threads: {key: {...}}, corrections: [] }
+const getTriage = () => (triage ||= readJSON('agent-triage.json', { checkedAt: null, days: 7, unreadOnly: true, fullText: true, accounts: {}, threads: {}, corrections: [] }));
+const saveTriage = () => writeJSON('agent-triage.json', getTriage(), 0o600);
+
+module.exports = { getSettings, saveSettings, setApiKey, apiKey, getSenders, setSenders, saveSenders, getTriage, saveTriage };

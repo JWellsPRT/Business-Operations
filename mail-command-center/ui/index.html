@@ -50,9 +50,47 @@
       <header class="agenda-head">
         <div>
           <h1>Email agent</h1>
-          <div class="agenda-sub">Teach the agent who matters to you and which senders it can safely skip.</div>
+          <div class="agenda-sub" id="agent-sub">Teach the agent who matters to you and which senders it can safely skip.</div>
+        </div>
+        <div class="tabs agent-tabs" id="agent-tabs">
+          <button class="tab" data-tab="triage">Triage</button>
+          <button class="tab" data-tab="setup">Setup</button>
         </div>
       </header>
+
+      <div id="agent-triage" hidden>
+        <section class="card" id="triage-card">
+          <div class="row">
+            <label class="inline">Look at
+              <select id="tri-unread"><option value="1">unread</option><option value="0">all</option></select>
+              inbox mail from the last
+              <select id="tri-days"><option value="1">day</option><option value="3">3 days</option><option value="7">7 days</option><option value="14">14 days</option></select>
+            </label>
+            <label class="check" title="Opens each thread to read the whole conversation. Unread threads are marked unread again straight after."><input type="checkbox" id="tri-full" /> Read full emails <span class="opt">more accurate</span></label>
+          </div>
+          <div class="row">
+            <button id="tri-check">Check inbox</button>
+            <button id="tri-run" class="primary" hidden>Summarize</button>
+            <button id="tri-cancel" hidden>Stop</button>
+          </div>
+          <div id="tri-progress" class="progress" hidden><div class="bar"><span></span></div><div class="text"></div></div>
+          <div id="tri-summary" class="muted"></div>
+          <div class="row daily">
+            <label class="check"><input type="checkbox" id="daily-on" /> Every day after <select id="daily-hour"></select> run the triage and check the filters, spending at most $<input id="daily-max" type="number" min="0.1" max="50" step="0.1" /></label>
+          </div>
+          <div class="muted small" id="daily-note"></div>
+        </section>
+
+        <section class="card" id="proposals-card" hidden>
+          <h2>Suggested changes</h2>
+          <p class="muted">Claude's suggestions for your filters and people, based on what came in and what was skipped. Nothing changes until you accept.</p>
+          <div id="proposals-list"></div>
+        </section>
+
+        <div id="tri-results"></div>
+      </div>
+
+      <div id="agent-setup">
 
       <section class="card" id="ai-setup">
         <h2><span class="step">1</span> Connect Claude</h2>
@@ -122,6 +160,7 @@
         </div>
         <div id="rules-list"></div>
       </section>
+      </div>
     </section>
     <div id="empty" hidden>
       <div class="empty-card">

@@ -1,4 +1,4 @@
-// End-to-end test of the sender audit: runs the real app against a fake Gmail
+// End-to-end test of the email agent (audit, people, triage): runs the real app against a fake Gmail
 // (search pages built from the hash, like the real one) and a fake Claude API
 // on 127.0.0.1. No network, no real accounts, no real API key.
 //
@@ -45,11 +45,42 @@ const MAIL = {
   },
   b: { 'category:promotions': many(5, (i) => row('news@brand.com', 'Brand Co', `Sale ${i}`, 'Shop now', 100 + i)) },
 };
+// Triage: the inbox (thread ids are hex, like Gmail's) and the threads behind it.
+const tRow = (id, email, name, subject, snippet, unread) => ({ email, name, subject, snippet, id, unread });
+MAIL.a['in:inbox'] = [
+  tRow('aaaa01', 'customer@buyer.com', 'Pat Buyer', 'Order arrived damaged', 'The guitar top arrived cracked', true),
+  tRow('aaaa02', 'aburke@example.com', 'Andy Burke', 'Haas probe broken', 'Need a decision on the probe', true),
+  tRow('aaaa03', 'no-reply@shopify.com', 'Shopify', 'Payout failed for Pacific Rim', 'We could not deposit your payout', false),
+  tRow('aaaa04', 'news@brand.com', 'Brand Co', 'Sale 99: 40% off', 'Shop the collection now', true),
+  tRow('aaaa05', 'technology@example.com', 'Technology', 'Monthly Water Usage Update', 'Usage report', false),
+];
+const THREADS = {
+  aaaa01: { subject: 'Order arrived damaged', messages: [
+    { id: 'm1', email: 'customer@buyer.com', name: 'Pat Buyer', body: 'Hi, my order #4411 arrived with a cracked top. Can you send a replacement?\n\nOn Mon, Dec 1, 2026 at 9:00 AM Shop <shop@x.com> wrote:\n> OLD QUOTED TEXT about shipping' },
+  ] },
+  aaaa02: { subject: 'Haas probe broken', messages: [
+    { id: 'm2', email: 'aburke@example.com', name: 'Andy Burke', body: 'The probe on the Haas is broken. Should I order the Renishaw replacement for $1,900?\n--\nAndy Burke | Machine shop' },
+    { id: 'm3', email: 'jake@example.com', name: 'Jake', body: 'Let me check the budget.' },
+  ] },
+  aaaa03: { subject: 'Payout failed for Pacific Rim', messages: [
+    { id: 'm4', email: 'no-reply@shopify.com', name: 'Shopify', body: 'We could not deposit your payout of $2,340.12. Update your bank details.\nUnsubscribe from these emails' },
+  ] },
+};
 const GMAIL_PAGE = (id) => `<!doctype html><title>Search results - ${id}@example.com - Gmail</title>
 <body style="margin:0;background:#fff7e6"><div id=app></div><script>
 const DATA = ${JSON.stringify(MAIL[id] || {})};
+const THREADS = ${JSON.stringify(id === 'a' ? THREADS : {})};
 const esc = (s) => s.replace(/[&<>"]/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-setTimeout(() => {
+function draw() {
+  const t = location.hash.match(/^#all\\/(\\w+)$/);
+  if (t) {
+    const th = THREADS[t[1]];
+    if (!th) return;
+    document.getElementById('app').innerHTML = '<div role="button" aria-label="Mark as unread" id="unread">Mark as unread</div><div role="main"><h2 class="hP" data-legacy-thread-id="' + t[1] + '">' + esc(th.subject) + '</h2>' +
+      th.messages.map((m) => '<div class="adn" data-legacy-message-id="' + m.id + '"><span class="gD" email="' + esc(m.email) + '" name="' + esc(m.name) + '">' + esc(m.name) + '</span><span class="g3" title="Tue, Dec 9, 2026, 3:14 PM">3:14 PM</span><div class="a3s" style="white-space:pre-wrap">' + esc(m.body) + '</div></div>').join('') + '</div>';
+    document.getElementById('unread').addEventListener('mousedown', () => fetch('https://mail.google.com/__unread/' + t[1]));
+    return;
+  }
   const m = decodeURIComponent(location.hash).match(/^#search\\/(.*?)(?:\\/p(\\d+))?$/);
   if (!m) { document.getElementById('app').innerHTML = '<div role="listitem"><a href="#inbox" aria-label="Inbox">Inbox</a></div>'; return; }
   const key = Object.keys(DATA).find((k) => m[1].startsWith(k));
@@ -60,11 +91,15 @@ setTimeout(() => {
     '<tr class="zA ' + (r.unread ? 'zE' : 'yO') + '"><td class="yX xY"><div class="yW"><span email="' + esc(r.email) + '" name="' + esc(r.name) + '">' + esc(r.name) + '</span></div></td>' +
     '<td><span class="bog"><span data-legacy-thread-id="' + esc(r.id) + '">' + esc(r.subject) + '</span></span><span class="y2"> - ' + esc(r.snippet) + '</span></td>' +
     '<td class="xW"><span title="Tue, Dec 9, 2026, 3:14 PM">3:14 PM</span></td></tr>').join('') : '<tr><td class="TC">No messages matched your search.</td></tr>') + '</table></div>';
-}, 250);
+}
+setTimeout(draw, 250);
+window.addEventListener('hashchange', () => { document.getElementById('app').innerHTML = ''; setTimeout(draw, 150); });
 </script>`;
+const markedUnread = [];
 app.on('session-created', (ses) => ses.protocol.handle('https', (req) => {
   const id = (ses.storagePath?.match(/acct-(\w)/) || [])[1];
   const u = new URL(req.url);
+  if (u.hostname === 'mail.google.com' && u.pathname.startsWith('/__unread/')) { markedUnread.push(u.pathname.slice(10)); return new Response('ok'); }
   if (u.hostname === 'mail.google.com') {
     if (id === 'c') return Response.redirect('https://accounts.google.com/v3/signin/identifier', 302);
     return new Response(GMAIL_PAGE(id), { headers: { 'content-type': 'text/html' } });
@@ -93,7 +128,16 @@ const server = http.createServer((req, res) => {
     const prompt = json.messages[0].content;
     const senders = [...prompt.matchAll(/<sender id="(s\d+)">\naddress: (\S+)/g)].map(([, id, addr]) => ({ id, ...verdictFor(addr) }));
     const people = [...prompt.matchAll(/<person id="(p\d+)">\naddress: (\S+)/g)].map(([, id, addr]) => ({ id, ...tierFor(addr) }));
-    const answer = people.length ? { people } : { senders };
+    const threads = [...prompt.matchAll(/<thread id="(t\d+)">[\s\S]*?subject: (.*)/g)].map(([, id, subject]) => ({
+      id, summary: `Summary of ${subject}`, action: subject.includes('damaged') ? 'Send Pat a replacement top' : '', why: 'test',
+      bucket: /damaged|Haas|Payout/.test(subject) ? 'needs_you' : 'fyi',
+      evidence: subject.includes('damaged') ? 'arrived with a cracked top' : subject.includes('Haas') ? 'this sentence is not in the email' : '',
+      urgency: subject.includes('damaged') ? 'today' : 'none', confidence: 'high',
+    }));
+    const proposals = [...prompt.matchAll(/<candidate id="(c\d+)">\n[^:]+: (\S+)/g)].map(([, id, target]) => (
+      target === 'customer@buyer.com' ? { id, change: 'key', phrases: [], role: 'wholesale customer', reason: 'Customer with an order problem', confidence: 'high' }
+        : { id, change: 'keep', phrases: [], role: '', reason: '', confidence: 'high' }));
+    const answer = threads.length ? { threads } : prompt.includes('<candidate') ? { proposals } : people.length ? { people } : { senders };
     res.setHeader('content-type', 'application/json');
     res.end(JSON.stringify({
       id: 'msg_test', type: 'message', role: 'assistant', model: json.model, stop_reason: 'end_turn', stop_sequence: null,
@@ -217,11 +261,54 @@ app.whenReady().then(async () => {
   check('rescan keeps verdicts and approvals', a4.senders.find((x) => x.key === '*@mail.shop.com').decidedBy === 'you'
     && a4.senders.find((x) => x.key === 'news@brand.com').approved && a4.unreviewed === 0 && a4.peopleUnreviewed === 0
     && a4.people.find((p) => p.email === 'buyer@ssbshop.com')?.tier === 'key');
+
+  // 6. Triage
+  await ui(`document.querySelector('#agent-tabs [data-tab=triage]').click()`); await sleep(300);
+  check('Triage tab shows', !(await ui(`document.querySelector('#agent-triage').hidden`)) && (await ui(`document.querySelector('#agent-setup').hidden`)));
+  await ui(`document.querySelector('#tri-check').click()`); await sleep(500); await waitIdle();
+  const t1 = (await ui('window.mcc.agent.get()')).triage;
+  const tb = Object.fromEntries(t1.threads.map((t) => [t.thread, t]));
+  check('check reads the inbox and applies filters', t1.threads.length === 5 && tb.aaaa04.bucket === 'skipped' && tb.aaaa05.bucket === 'skipped' && t1.pending === 3,
+    JSON.stringify(t1.threads.map((t) => [t.thread, t.bucket, t.ruleWhy])));
+  check('critical phrase gets past a skip-unless rule', tb.aaaa03.bucket === null && /payout failed/.test(tb.aaaa03.ruleWhy));
+  check('signed-out account reported', t1.accounts.c?.status === 'error');
+  const before = requests.length;
+  await ui(`document.querySelector('#tri-run').click()`); await sleep(500); await waitIdle();
+  const t2 = (await ui('window.mcc.agent.get()')).triage;
+  const tb2 = Object.fromEntries(t2.threads.map((t) => [t.thread, t]));
+  const triReqs = requests.slice(before).filter((r) => r.body.messages[0].content.includes('<thread'));
+  const triReq = triReqs[0];
+  const triText = triReq?.body.messages[0].content || '';
+  check('summaries come back', tb2.aaaa01.bucket === 'needs_you' && tb2.aaaa01.result.summary.includes('damaged') && tb2.aaaa01.result.action.includes('replacement'));
+  check('full thread text sent, quotes/signatures/footers stripped', triText.includes('cracked top') && triText.includes('Renishaw')
+    && !triText.includes('OLD QUOTED TEXT') && !triText.includes('Machine shop') && !/unsubscribe/i.test(triText));
+  check('key person is marked for Claude', /aburke@example\.com. — KEY PERSON: machine shop lead/.test(triText));
+  check('evidence checked against the email', tb2.aaaa01.result.evidenceOk === true && tb2.aaaa02.result.evidenceOk === false);
+  check('unread threads put back to unread', markedUnread.sort().join() === 'aaaa01,aaaa02', JSON.stringify(markedUnread));
+  check('skipped mail never sent to Claude', triReqs.length && !triReqs.some((r) => r.body.messages[0].content.includes('Sale 99')));
+  check('needs-you list shows the customer first', (await ui(`document.querySelector('.tri-needs_you .titem').dataset.key`)) === 'a:aaaa01'
+    && (await ui(`document.querySelector('.tri-needs_you .titem .tbadge.today') !== null`)));
+  check('unverified quote is flagged', (await ui(`document.querySelector('[data-key="a:aaaa02"] .warn') !== null`)));
+  check('suggestion for a new person', t2.proposals.length === 1 && t2.proposals[0].target === 'customer@buyer.com' && t2.proposals[0].change === 'key');
+  await ui(`document.querySelector('#proposals-list .p-accept').click()`); await sleep(500);
+  const a7 = await ui('window.mcc.agent.get()');
+  check('accepting a suggestion updates your people', a7.people.find((p) => p.email === 'customer@buyer.com')?.tier === 'key' && a7.triage.proposals.length === 0);
+  await ui(`document.querySelector('[data-key="a:aaaa03"] .t-move').value = 'fyi'; document.querySelector('[data-key="a:aaaa03"] .t-move').dispatchEvent(new Event('change'))`); await sleep(500);
+  await ui(`document.querySelector('[data-key="a:aaaa02"] .t-done').click()`); await sleep(500);
+  const t3 = (await ui('window.mcc.agent.get()')).triage;
+  check('moving a thread records a correction', t3.corrections === 1 && t3.threads.find((t) => t.thread === 'aaaa03').bucket === 'fyi');
+  check('done hides it from Needs you', t3.threads.find((t) => t.thread === 'aaaa02').done && (await ui(`document.querySelector('.tri-done [data-key="a:aaaa02"]') !== null`)));
+  const before2 = requests.length;
+  await ui(`document.querySelector('#tri-check').click()`); await sleep(500); await waitIdle();
+  const t4 = (await ui('window.mcc.agent.get()')).triage;
+  check('unchanged threads are not summarized again', t4.pending === 0 && requests.length === before2 && t4.threads.find((t) => t.thread === 'aaaa01').result);
+  await ui(`document.querySelector('#daily-on').checked = true; document.querySelector('#daily-on').dispatchEvent(new Event('change'))`); await sleep(300);
+  check('daily run can be switched on', (await ui('window.mcc.agent.get()')).daily.enabled === true);
   check('no error popups', (await ui('window.__alerts.length')) === 0, JSON.stringify(await ui('window.__alerts')));
 
   const shot = process.env.MCC_SHOT;
   if (shot) {
-    await ui(`document.querySelector('#people-tabs .tab:last-child').click(); document.querySelector('#people-card').scrollIntoView(); document.querySelector('#people-list .rule [data-t=noise]').click()`); await sleep(300);
+    await ui(`document.querySelector('#tri-results').scrollIntoView()`); await sleep(300);
     fs.writeFileSync(shot, (await mainWin.webContents.capturePage()).toPNG());
   }
   console.log(`\n${pass} passed, ${fail} failed`);

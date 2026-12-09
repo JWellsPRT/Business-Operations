@@ -1,10 +1,14 @@
-// Reads Gmail search results for the sender audit, without touching the
-// account the person is looking at.
+// Reads Gmail for the email agent, without touching the account the person
+// is looking at.
 //
 // Each account gets a hidden window in the same session partition as its Gmail
 // view, so it's already signed in. We open Gmail searches in it, read the rows
-// of the list, and close it again. Nothing is clicked, opened, marked as read
-// or changed.
+// of the list, and close it again. Reading search results changes nothing.
+//
+// Triage can also open a thread to read the full messages (readThread). Gmail
+// marks a thread read when it's opened, so if it was unread we press Gmail's
+// own "Mark as unread" straight after; if that button can't be found, the
+// caller stops opening unread threads and uses the preview line instead.
 //
 // Gmail has no documented page layout, so everything that depends on it is in
 // LIST_PROBE below. If Google changes the page, that's the one place to fix,
@@ -103,4 +107,84 @@ async function search(w, query, { maxPages = 6, onPage, isCancelled } = {}) {
   return { me, rows };
 }
 
-module.exports = { openReader, search, ReadError, LIST_PROBE };
+// ---------- Opening a thread (triage) ----------
+
+// Gmail's buttons react to mouse events, not a bare click().
+const PRESS = `const press = (el) => { for (const t of ['mousedown', 'mouseup', 'click']) el.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, view: window })); };
+const shown = (el) => el && el.getClientRects().length > 0;`;
+
+// Runs inside Gmail with the thread open. Returns { state, subject, messages,
+// collapsed }. Messages Gmail shows collapsed are expanded once with "Expand all".
+const THREAD_PROBE = (id, subject) => `(() => {
+  ${PRESS}
+  if (location.hostname !== 'mail.google.com') return { state: 'signed-out' };
+  const main = [...document.querySelectorAll('div[role="main"]')].find(shown);
+  const h = main && main.querySelector('h2.hP');
+  if (!h) return { state: 'loading' };
+  const tid = h.getAttribute('data-legacy-thread-id');
+  const title = h.textContent.replace(/\s+/g, ' ').trim();
+  if (tid ? tid !== ${JSON.stringify(id)} : title !== ${JSON.stringify(subject)}) return { state: 'loading' };
+  const collapsed = [...main.querySelectorAll('.kv, .kQ')].filter(shown).length;
+  if (collapsed && window.__mccExpanded !== ${JSON.stringify(id)}) {
+    const all = [...document.querySelectorAll('[aria-label="Expand all"], [data-tooltip="Expand all"]')].find(shown);
+    window.__mccExpanded = ${JSON.stringify(id)};
+    if (all) { press(all); return { state: 'loading' }; }
+  }
+  const messages = [...main.querySelectorAll('div.adn')].map((m) => {
+    const from = m.querySelector('.gD');
+    const when = m.querySelector('.g3');
+    const body = m.querySelector('.a3s');
+    const idEl = m.hasAttribute('data-legacy-message-id') ? m : m.querySelector('[data-legacy-message-id]') || m.closest('[data-legacy-message-id]');
+    return {
+      id: idEl ? idEl.getAttribute('data-legacy-message-id') : '',
+      from: from ? (from.getAttribute('email') || '').toLowerCase() : '',
+      name: from ? (from.getAttribute('name') || from.textContent.trim()) : '',
+      when: when ? (when.getAttribute('title') || when.textContent.trim()) : '',
+      text: body ? (body.innerText || body.textContent || '') : '',
+    };
+  }).filter((m) => m.text.trim());
+  if (!messages.length) return { state: 'loading' };
+  return { state: 'ready', subject: title, messages, collapsed };
+})()`;
+
+const MARK_UNREAD = `(() => {
+  ${PRESS}
+  const b = [...document.querySelectorAll('[aria-label="Mark as unread"], [data-tooltip="Mark as unread"]')].find(shown);
+  if (!b) return false;
+  press(b);
+  return true;
+})()`;
+
+// Opens one thread in the reader window and returns its messages, oldest
+// first. `subject` is only used to recognise the thread if Gmail doesn't tag
+// it with its id. Throws ReadError if it can't be read; the caller falls back
+// to the preview line.
+async function readThread(w, id, { subject = '', wasUnread = false, timeout = 20_000 } = {}) {
+  if (!/^[0-9a-f]{6,24}$/i.test(id)) throw new ReadError('unexpected thread id');
+  const onGmail = (() => { try { return new URL(w.webContents.getURL()).hostname === 'mail.google.com'; } catch { return false; } })();
+  // Inside Gmail, changing the hash opens the thread without reloading the app.
+  if (onGmail) await w.webContents.executeJavaScript(`location.hash = ${JSON.stringify(`#all/${id}`)}; 1`).catch(() => {});
+  else await w.loadURL(`${GMAIL}#all/${id}`).catch(() => {});
+  const until = Date.now() + timeout;
+  let res = null;
+  while (Date.now() < until) {
+    if (w.isDestroyed()) throw new ReadError('cancelled');
+    const r = await w.webContents.executeJavaScript(THREAD_PROBE(id, subject), true).catch(() => ({ state: 'loading' }));
+    if (r.state === 'signed-out') throw new ReadError('not signed in — open this account in Mail and sign in first');
+    if (r.state === 'ready') { res = r; break; }
+    await sleep(400);
+  }
+  if (!res) throw new ReadError("couldn't read the thread (the page may have changed)");
+  let restored = true;
+  if (wasUnread) {
+    restored = false;
+    for (let i = 0; i < 10 && !restored; i++) {
+      restored = await w.webContents.executeJavaScript(MARK_UNREAD, true).catch(() => false);
+      if (!restored) await sleep(300);
+    }
+    await sleep(600); // let Gmail send the change before we move on
+  }
+  return { ...res, restored };
+}
+
+module.exports = { openReader, search, readThread, ReadError, LIST_PROBE };

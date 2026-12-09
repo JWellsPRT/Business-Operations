@@ -1,5 +1,5 @@
-// The email agent: sender audit and key people (this file), later triage and
-// summaries.
+// The email agent: sender audit and key people (this file) and triage
+// (triage.js), plus the optional daily run.
 //
 // Step 1  Scan: read the last N days of each account's Gmail (free, nothing
 //         leaves the computer): bulk and automated mail for the sender audit,
@@ -10,8 +10,9 @@
 // Step 3  You confirm or change people and rules. Only approved rules and
 //         confirmed "noise" people ever filter anything (see rules.js).
 
-const { ipcMain } = require('electron');
+const { ipcMain, Notification } = require('electron');
 const store = require('./store');
+const triage = require('./triage');
 const reader = require('./reader');
 const ai = require('./ai');
 const { senderKey, decide } = require('./rules');
@@ -65,6 +66,8 @@ function uiState() {
     unreviewed,
     peopleUnreviewed,
     estimateUSD: ai.estimate(s.model, unreviewed + peopleUnreviewed),
+    triage: triage.uiTriage(s.model),
+    daily: { ...DAILY, ...(s.daily || {}) },
     job: job ? { kind: job.kind, text: job.text, done: job.done, total: job.total } : null,
   };
 }
@@ -289,6 +292,74 @@ async function review() {
   return {};
 }
 
+// ---------- Triage ----------
+const DAILY = { enabled: false, hour: 7, maxUSD: 1, lastRun: null, lastResult: null };
+const hooks = () => ({
+  accounts: () => ctx.getAccounts().filter((a) => !store.getSettings().excluded.includes(a.id)),
+  partitionFor: ctx.partitionFor,
+  progress: (p) => progress(p),
+  cancelled: () => !!job?.cancelled,
+  spend: (cost) => { const s = store.getSettings(); s.spentUSD = (s.spentUSD || 0) + cost; store.saveSettings(); },
+});
+
+async function withJob(kind, fn) {
+  if (job) return { warning: 'Already running.' };
+  job = { kind, cancelled: false, text: 'Starting…', done: 0, total: 1 };
+  progress({});
+  try { return (await fn()) || {}; } catch (err) {
+    return { error: err instanceof ai.AIError ? err.message : `Stopped: ${err.message || err}` };
+  } finally {
+    job = null;
+    progress({});
+    ctx.send('agent:update', uiState());
+  }
+}
+
+// Summarize what's pending, then look for changes to suggest.
+async function summarizeAndSuggest(maxUSD) {
+  const s = store.getSettings();
+  const apiKey = store.apiKey();
+  if (!apiKey) return { error: 'Add your Anthropic API key in Setup first.' };
+  const opts = { apiKey, model: s.model, profile: profileText() };
+  const h = hooks();
+  const out = await triage.summarize(h, { ...opts, maxUSD });
+  if (!out.error && !h.cancelled()) {
+    try { Object.assign(out, { proposed: (await triage.suggest(h, opts)).proposed }); } catch (err) {
+      out.error = err instanceof ai.AIError ? err.message : `Suggestions failed: ${err.message || err}`;
+    }
+  }
+  const notes = [];
+  if (out.unreadProblem) notes.push("Couldn't find Gmail's \"Mark as unread\" button, so the remaining unread threads were judged from their preview line only. One thread may have been left marked as read.");
+  if (out.readFailures) notes.push(`${out.readFailures} thread${out.readFailures === 1 ? '' : 's'} couldn't be opened and were judged from the preview line.`);
+  if (out.unanswered) notes.push(`Claude didn't answer for ${out.unanswered}; run again to retry.`);
+  if (out.capped) notes.push(`${out.capped} left unsummarized to stay within the daily limit.`);
+  return { ...out, warning: [out.error, ...notes].filter(Boolean).join(' ') || null };
+}
+
+async function dailyTick() {
+  const s = store.getSettings();
+  const d = { ...DAILY, ...(s.daily || {}) };
+  const now = new Date();
+  if (!d.enabled || job || !store.apiKey() || d.lastRun === now.toDateString() || now.getHours() < d.hour) return;
+  s.daily = { ...d, lastRun: now.toDateString() };
+  store.saveSettings();
+  const t = store.getTriage();
+  let res = await withJob('check', () => triage.check(hooks(), { days: t.days || 1, unreadOnly: t.unreadOnly !== false, fullText: t.fullText !== false }));
+  if (!res.error) res = await withJob('summarize', () => summarizeAndSuggest(d.maxUSD));
+  const ui = triage.uiTriage(s.model);
+  const needs = ui.threads.filter((x) => x.bucket === 'needs_you' && !x.done).length;
+  const body = res.error ? `Daily triage stopped: ${res.error}`
+    : `${needs} need${needs === 1 ? 's' : ''} you${ui.proposals.length ? ` · ${ui.proposals.length} suggested change${ui.proposals.length === 1 ? '' : 's'}` : ''}`;
+  s.daily = { ...s.daily, lastResult: body };
+  store.saveSettings();
+  ctx.send('agent:update', uiState());
+  if (Notification.isSupported()) {
+    const n = new Notification({ title: 'Mail Command Center: daily triage', body });
+    n.on('click', () => { ctx.showWindow?.(); ctx.send('agent:show-triage'); });
+    n.show();
+  }
+}
+
 // ---------- IPC ----------
 const TIERS = ['key', 'normal', 'noise'];
 const cleanEmail = (e) => String(e || '').trim().toLowerCase();
@@ -318,6 +389,33 @@ function init(c) {
     return { ...uiState(), warning: out.error || out.warning || null };
   });
   ipcMain.on('agent:cancel', () => { if (job) job.cancelled = true; });
+  ipcMain.handle('agent:triage-check', async (_e, { days, unreadOnly, fullText } = {}) => {
+    const out = await withJob('check', () => triage.check(hooks(), { days: Number(days), unreadOnly: !!unreadOnly, fullText: !!fullText }));
+    return { ...uiState(), warning: out.error || out.warning || null };
+  });
+  ipcMain.handle('agent:triage-run', async () => {
+    const out = await withJob('summarize', () => summarizeAndSuggest(Infinity));
+    return { ...uiState(), warning: out.error || out.warning || null };
+  });
+  ipcMain.handle('agent:triage-move', (_e, { key, bucket }) => { triage.move(String(key), String(bucket)); return uiState(); });
+  ipcMain.handle('agent:triage-done', (_e, { key, done }) => { triage.markDone(String(key), !!done); return uiState(); });
+  ipcMain.handle('agent:proposal', (_e, { id, accept }) => {
+    if (accept) triage.acceptProposal(String(id)); else triage.dismissProposal(String(id));
+    return uiState();
+  });
+  ipcMain.on('agent:open-thread', (_e, { account, thread }) => ctx.openThread?.(String(account), String(thread)));
+  ipcMain.handle('agent:daily', (_e, { enabled, hour, maxUSD }) => {
+    const s = store.getSettings();
+    const d = { ...DAILY, ...(s.daily || {}) };
+    if (typeof enabled === 'boolean') d.enabled = enabled;
+    if (Number.isInteger(hour) && hour >= 0 && hour <= 23) d.hour = hour;
+    if (Number.isFinite(maxUSD) && maxUSD > 0 && maxUSD <= 50) d.maxUSD = maxUSD;
+    s.daily = d;
+    store.saveSettings();
+    return uiState();
+  });
+  setTimeout(dailyTick, 60_000);
+  setInterval(dailyTick, 5 * 60_000);
   // The UI holds your edits as a draft and sends them only when you tick the
   // row's checkbox, together with approved:true, so nothing moves while you edit.
   ipcMain.handle('agent:rule', (_e, { key, verdict, importantWhen, approved }) => {

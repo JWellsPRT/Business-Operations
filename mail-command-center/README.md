@@ -25,7 +25,7 @@ Accounts and settings are stored in `%APPDATA%\Mail Command Center` on Windows a
 
 ## Email agent (experimental, `mcc-email-agent` branch)
 
-The **Agent** tab is the start of an AI triage for all accounts. It learns who matters to you and which senders can be skipped:
+The **Agent** tab is an AI triage for all accounts. Its **Setup** tab teaches it who matters to you and which senders can be skipped:
 
 1. **Connect Claude**: paste an Anthropic API key (stored encrypted with safeStorage, like passwords) and a short "about you".
 2. **Scan**: a hidden window per account reads Gmail's Promotions, Social, Updates, Forums, no-reply and unsubscribe searches plus Sent, for the last 30/90/180 days. Only sender, subject, preview line and read/unread are read; nothing is opened or changed, and nothing goes to the AI.
@@ -33,7 +33,15 @@ The **Agent** tab is the start of an AI triage for all accounts. It learns who m
 4. **Review with Claude**: people first, then bulk senders go 25 per request with cached instructions; Claude answers *skip*, *skip unless* (with the phrases that make an email important) or *always triage*, with a confidence.
 5. **Approve**: only approved rules filter anything. Changing a person's tier or role, or a rule's verdict or phrases, only marks the row as changed; nothing is saved or moved until you tick that row's checkbox (or click Undo). Security, failed-payment, dispute, overdue, legal and new-account/verification emails are always triaged regardless of rules (`agent/rules.js`).
 
-Files: `agent/reader.js` (Gmail list reading; every Gmail-layout assumption is in `LIST_PROBE`), `agent/ai.js` (Claude call), `agent/rules.js` (filter decisions), `agent/clean.js` (strips quoted replies, signatures and footers before summarizing; used by the triage step next), `agent/store.js` (`agent.json`, `agent-senders.json` in the app data folder). Tests: `npm run test:agent`.
+Its **Triage** tab uses that setup on your inboxes (`agent/triage.js`):
+
+1. **Check inbox** (free): reads the list of unread (or all) inbox threads from the last 1–14 days in every ticked account and applies your people and approved rules. Skipped threads never go to Claude.
+2. **Summarize**: opens each thread that is new or has changed (with *Read full emails* on; unread threads are marked unread again with Gmail's own button, and if that button can't be found the rest are judged from their preview line). Quoted replies, signatures and footers are stripped, and a thread summarized before is sent as its old summary plus only the new messages. Claude sorts each into **Needs you**, **FYI** or **Low priority** with a 2-sentence summary, the next step, an urgency and an exact quote as evidence. A quote that isn't word for word in the email is flagged.
+3. **Suggested changes**: after each run Claude looks at what was skipped, senders that keep landing in Low priority, people who aren't on your list yet and people whose tier doesn't fit their email, and proposes changes. Accept or dismiss each; nothing changes until you accept. Dismissed suggestions aren't repeated for 14 days.
+4. **Your corrections**: moving a thread to another group is remembered and sent with every later request (the last 25), so the triage and the suggestions learn what you care about. **Done** hides a thread until a new message arrives. **Open** shows it in that account's Gmail.
+5. **Daily**: optionally runs check, summarize and suggestions once a day after a set hour while the app is open, within a spending limit, and shows a notification.
+
+Files: `agent/reader.js` (Gmail reading; every Gmail-layout assumption is in `LIST_PROBE`, `THREAD_PROBE` and `MARK_UNREAD`), `agent/ai.js` (Claude prompts and calls), `agent/rules.js` (filter decisions), `agent/clean.js` (strips quoted replies, signatures and footers), `agent/triage.js` (triage and suggestions), `agent/store.js` (`agent.json`, `agent-senders.json`, `agent-triage.json` in the app data folder). Tests: `npm run test:agent`.
 
 ## Keeping the browser engine current (automatic)
 

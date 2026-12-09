@@ -410,7 +410,19 @@ app.whenReady().then(() => {
   buildMenu();
   createWindow();
   updater.start(send);
-  agent.init({ getAccounts: () => state.accounts, partitionFor, send });
+  agent.init({
+    getAccounts: () => state.accounts, partitionFor, send,
+    // Triage "Open": show the thread in that account's Gmail view.
+    openThread: (id, thread) => {
+      const entry = views.get(id);
+      if (!entry || !/^[0-9a-f]{6,24}$/i.test(thread)) return;
+      const wc = entry.view.webContents;
+      const onGmail = (() => { try { return new URL(wc.getURL()).hostname === 'mail.google.com'; } catch { return false; } })();
+      if (onGmail) wc.executeJavaScript(`location.hash = ${JSON.stringify(`#all/${thread}`)}; 1`).catch(() => {});
+      else wc.loadURL(`https://mail.google.com/mail/u/0/#all/${thread}`);
+    },
+    showWindow: () => { if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } },
+  });
   refreshCalendars = calendars.start(
     () => [...state.accounts, ...(state.otherCalendars || [])],
     (data) => send('calendars:update', data));

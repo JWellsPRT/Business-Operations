@@ -24,11 +24,18 @@ contextBridge.exposeInMainWorld('mcc', {
     approveConfident: () => ipcRenderer.invoke('agent:approve-confident'),
     person: (p) => ipcRenderer.invoke('agent:person', p),
     confirmPeople: () => ipcRenderer.invoke('agent:confirm-people'),
+    triageCheck: (o) => ipcRenderer.invoke('agent:triage-check', o),
+    triageRun: () => ipcRenderer.invoke('agent:triage-run'),
+    triageMove: (key, bucket) => ipcRenderer.invoke('agent:triage-move', { key, bucket }),
+    triageDone: (key, done) => ipcRenderer.invoke('agent:triage-done', { key, done }),
+    proposal: (id, accept) => ipcRenderer.invoke('agent:proposal', { id, accept }),
+    openThread: (account, thread) => ipcRenderer.send('agent:open-thread', { account, thread }),
+    daily: (d) => ipcRenderer.invoke('agent:daily', d),
   },
   installUpdate: () => ipcRenderer.send('update:install'),
   openUpdatePage: () => ipcRenderer.send('update:open'),
   on: (channel, fn) => {
-    const ok = ['account:update', 'nav', 'update:ready', 'update:available', 'calendars:update', 'agent:progress', 'agent:update'];
+    const ok = ['account:update', 'nav', 'update:ready', 'update:available', 'calendars:update', 'agent:progress', 'agent:update', 'agent:show-triage'];
     if (ok.includes(channel)) ipcRenderer.on(channel, (_e, p) => fn(p));
   },
 });

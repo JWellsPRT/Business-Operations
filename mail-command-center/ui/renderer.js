@@ -562,9 +562,12 @@ let rulesLimit = 150;
 const VERDICTS = { skip: 'Skip', skip_unless: 'Skip unless…', triage: 'Always triage' };
 const money = (n) => (n < 0.01 && n > 0 ? '<$0.01' : `$${n.toFixed(2)}`);
 
+const JOB_TEXT = { scan: 'Scanning mailboxes…', review: 'Claude is reviewing…', check: 'Checking inboxes…', summarize: 'Claude is triaging…' };
 function agentSubtitle() {
   if (!agent) return '';
-  if (agentJob) return agentJob.kind === 'scan' ? 'Scanning mailboxes…' : 'Claude is reviewing…';
+  if (agentJob) return JOB_TEXT[agentJob.kind] || 'Working…';
+  const needs = agent.triage.threads.filter((t) => t.bucket === 'needs_you' && !t.done).length;
+  if (agent.triage.checkedAt) return `${needs} need${needs === 1 ? 's' : ''} you${agent.triage.proposals.length ? ` · ${agent.triage.proposals.length} suggestion${agent.triage.proposals.length === 1 ? '' : 's'}` : ''}`;
   const n = agent.senders.length;
   if (!n) return 'Not set up yet';
   const approved = agent.senders.filter((x) => x.approved).length;
@@ -624,6 +627,14 @@ function fillAgentSettings() {
 function renderAgent() {
   if (!agent) return;
   const s = agent.settings;
+  if (!agentTab) agentTab = s.hasKey && agent.scan.scannedAt ? 'triage' : 'setup';
+  for (const b of document.querySelectorAll('#agent-tabs .tab')) b.classList.toggle('on', b.dataset.tab === agentTab);
+  $('#agent-triage').hidden = agentTab !== 'triage';
+  $('#agent-setup').hidden = agentTab !== 'setup';
+  $('#agent-sub').textContent = agentTab === 'triage'
+    ? 'What in your inboxes needs you, summarized by Claude, with a quote from the email as evidence.'
+    : 'Teach the agent who matters to you and which senders it can safely skip.';
+  renderTriage();
   $('#ai-note').textContent = s.hasKey
     ? `Key saved, encrypted with ${ENCRYPTED_WITH}.${s.spentUSD ? ` Spent so far: ${money(s.spentUSD)}.` : ''}`
     : `Create a key at console.anthropic.com → API keys. It's stored encrypted with ${ENCRYPTED_WITH}.`;
@@ -642,8 +653,8 @@ function renderAgent() {
   $('#audit-review').title = s.hasKey ? '' : 'Add your API key in step 1 first';
 
   const prog = $('#audit-progress');
-  prog.hidden = !busy;
-  if (busy) {
+  prog.hidden = !busy || !['scan', 'review'].includes(agentJob.kind);
+  if (!prog.hidden) {
     const pct = agentJob.total ? Math.round((agentJob.done / agentJob.total) * 100) : 0;
     prog.querySelector('.bar span').style.width = `${Math.max(3, pct)}%`;
     prog.querySelector('.text').textContent = agentJob.text || '';
@@ -672,6 +683,243 @@ function renderAgent() {
   $('#rules-card').hidden = !agent.senders.some((x) => x.verdict);
   renderRules();
 }
+
+// ---------- Triage ----------
+let agentTab = (() => { try { return localStorage.getItem('mcc.agentTab'); } catch { return null; } })();
+const openSections = { needs_you: true, fyi: true, low: false, skipped: false, unsorted: true, done: false };
+const TRI_SECTIONS = [
+  ['needs_you', 'Needs you'], ['fyi', 'FYI'], ['unsorted', 'Not summarized yet'], ['low', 'Low priority'],
+  ['skipped', 'Skipped by your filters'], ['done', 'Done'],
+];
+const MOVE_TO = { needs_you: 'Needs you', fyi: 'FYI', low: 'Low priority' };
+const URGENCY = { today: 'today', this_week: 'this week' };
+let triControlsFilled = false;
+
+function shortWhen(w) {
+  const d = new Date(String(w || '').replace(' at ', ' '));
+  if (Number.isNaN(d.getTime())) return w || '';
+  return d.toDateString() === new Date().toDateString()
+    ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    : d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+}
+
+function fillTriageControls() {
+  const tr = agent.triage;
+  $('#tri-unread').value = tr.unreadOnly === false ? '0' : '1';
+  $('#tri-days').value = String(tr.days || 7);
+  $('#tri-full').checked = tr.fullText !== false;
+  const hour = $('#daily-hour');
+  if (!hour.options.length) {
+    for (let h = 0; h < 24; h++) {
+      const o = document.createElement('option');
+      o.value = h;
+      o.textContent = new Date(2000, 0, 1, h).toLocaleTimeString([], { hour: 'numeric' });
+      hour.appendChild(o);
+    }
+  }
+  hour.value = String(agent.daily.hour);
+  $('#daily-on').checked = !!agent.daily.enabled;
+  $('#daily-max').value = String(agent.daily.maxUSD);
+  triControlsFilled = true;
+}
+
+function renderTriage() {
+  const tr = agent.triage;
+  if (!triControlsFilled) fillTriageControls();
+  const busy = !!agentJob;
+  const mine = busy && ['check', 'summarize'].includes(agentJob.kind);
+  $('#tri-check').disabled = busy || !state.accounts.length;
+  $('#tri-check').textContent = tr.checkedAt ? 'Check again' : 'Check inbox';
+  $('#tri-cancel').hidden = !mine;
+  $('#tri-run').hidden = busy || !tr.pending;
+  $('#tri-run').disabled = !agent.settings.hasKey;
+  $('#tri-run').title = agent.settings.hasKey ? '' : 'Add your API key in Setup first';
+  $('#tri-run').textContent = `Summarize ${tr.pending} with Claude (about ${money(tr.estimateUSD)})`;
+  const prog = $('#tri-progress');
+  prog.hidden = !mine;
+  if (mine) {
+    const pct = agentJob.total ? Math.round((agentJob.done / agentJob.total) * 100) : 0;
+    prog.querySelector('.bar span').style.width = `${Math.max(3, pct)}%`;
+    prog.querySelector('.text').textContent = agentJob.text || '';
+  }
+  const sum = $('#tri-summary');
+  sum.innerHTML = '';
+  if (tr.checkedAt && !mine) {
+    const n = (b) => tr.threads.filter((t) => t.bucket === b && !t.done).length;
+    const d = document.createElement('div');
+    d.textContent = `Checked ${new Date(tr.checkedAt).toLocaleString()}: ${tr.threads.length} thread${tr.threads.length === 1 ? '' : 's'}, `
+      + `${n('skipped')} skipped by your filters${tr.pending ? `, ${tr.pending} waiting to be summarized` : ''}.`
+      + (tr.corrections ? ` Claude is following ${tr.corrections} correction${tr.corrections === 1 ? '' : 's'} you made.` : '');
+    sum.appendChild(d);
+    for (const st of Object.values(tr.accounts || {})) {
+      if (st.status !== 'error') continue;
+      const e = document.createElement('div');
+      e.className = 'acct-status error';
+      e.textContent = `${st.label}: ${st.error}`;
+      sum.appendChild(e);
+    }
+  } else if (!tr.checkedAt && !mine) {
+    sum.textContent = agent.scan.scannedAt
+      ? 'Checking reads the list of threads in your inboxes and applies your people and filters. It\'s free; Claude is only used when you summarize.'
+      : 'Set up your people and filters in Setup first, so the triage knows what to skip.';
+  }
+  $('#daily-note').textContent = agent.daily.enabled
+    ? `Runs while Mail Command Center is open, at most once a day.${agent.daily.lastResult ? ` Last run (${agent.daily.lastRun}): ${agent.daily.lastResult}.` : ''}`
+    : '';
+
+  renderProposals();
+
+  const box = $('#tri-results');
+  box.innerHTML = '';
+  const groups = Object.fromEntries(TRI_SECTIONS.map(([k]) => [k, []]));
+  for (const t of tr.threads) groups[t.done ? 'done' : t.bucket || 'unsorted'].push(t);
+  const rank = (t) => (t.result?.urgency === 'today' ? 4 : 0) + (t.keyPerson ? 2 : 0) + (t.unread ? 1 : 0);
+  groups.needs_you.sort((a, b) => rank(b) - rank(a));
+  for (const [k, label] of TRI_SECTIONS) {
+    const items = groups[k];
+    if (!items.length) continue;
+    const det = document.createElement('details');
+    det.className = `card tri-section tri-${k}`;
+    det.open = openSections[k];
+    det.ontoggle = () => { openSections[k] = det.open; };
+    const sm = document.createElement('summary');
+    sm.innerHTML = '<h2></h2>';
+    sm.querySelector('h2').textContent = `${label} `;
+    const c = document.createElement('b'); c.className = 'count'; c.textContent = items.length;
+    sm.querySelector('h2').appendChild(c);
+    det.appendChild(sm);
+    for (const t of items) det.appendChild(triItem(t));
+    box.appendChild(det);
+  }
+}
+
+function triItem(t) {
+  const el = document.createElement('div');
+  el.className = 'titem' + (t.unread ? ' unread' : '');
+  el.dataset.key = t.key;
+  el.innerHTML = `
+    <div class="tmeta"><span class="dot"></span><span class="acct"></span><span class="from"></span><span class="when"></span></div>
+    <div class="tsubj"></div>
+    <div class="tsum"></div>
+    <div class="tact"></div>
+    <div class="twhy"></div>
+    <div class="tbtns">
+      <button class="t-open">Open</button>
+      <button class="t-done"></button>
+      <select class="t-move"><option value="">Move to…</option></select>
+    </div>`;
+  const acct = state.accounts.find((a) => a.id === t.account);
+  el.querySelector('.dot').style.background = acct?.color || '#888';
+  el.querySelector('.acct').textContent = t.accountLabel;
+  el.querySelector('.from').textContent = t.fromName || t.from;
+  el.querySelector('.from').title = t.from;
+  el.querySelector('.when').textContent = shortWhen(t.when);
+  const meta = el.querySelector('.tmeta');
+  const badge = (cls, text) => { const b = document.createElement('span'); b.className = `tbadge ${cls}`; b.textContent = text; meta.appendChild(b); };
+  if (t.keyPerson) badge('key', 'key person');
+  if (t.result && URGENCY[t.result.urgency] && t.bucket === 'needs_you') badge(t.result.urgency, URGENCY[t.result.urgency]);
+  if (t.movedByYou) badge('you', 'moved by you');
+  el.querySelector('.tsubj').textContent = t.subject || '(no subject)';
+  const r = t.result;
+  el.querySelector('.tsum').textContent = r ? r.summary : t.snippet;
+  el.querySelector('.tact').textContent = r?.action ? `→ ${r.action}` : '';
+  el.querySelector('.tact').hidden = !r?.action;
+  const why = el.querySelector('.twhy');
+  if (t.bucket === 'skipped') why.textContent = `Skipped: ${t.ruleWhy}`;
+  else if (r) {
+    why.textContent = r.why;
+    if (r.evidence) {
+      const q = document.createElement('q');
+      q.textContent = r.evidence;
+      why.append(' · ', q);
+      if (!r.evidenceOk) {
+        const w = document.createElement('span');
+        w.className = 'warn';
+        w.textContent = ' ⚠ not found word for word in the email; check it';
+        why.appendChild(w);
+      }
+    }
+    if (r.previewOnly) why.append(' · judged from the preview line only');
+    if (r.confidence === 'low') why.append(' · low confidence');
+  } else why.textContent = t.ruleWhy ? `Let through: ${t.ruleWhy}` : '';
+  el.querySelector('.t-open').onclick = () => {
+    window.mcc.agent.openThread(t.account, t.thread);
+    select(t.account);
+    setViewMode('mail');
+  };
+  const done = el.querySelector('.t-done');
+  done.textContent = t.done ? 'Not done' : 'Done';
+  done.onclick = async () => { agent = await window.mcc.agent.triageDone(t.key, !t.done); render(); };
+  const mv = el.querySelector('.t-move');
+  for (const [b, label] of Object.entries(MOVE_TO)) {
+    if (b === t.bucket) continue;
+    const o = document.createElement('option'); o.value = b; o.textContent = label;
+    mv.appendChild(o);
+  }
+  mv.onchange = async () => { if (!mv.value) return; agent = await window.mcc.agent.triageMove(t.key, mv.value); render(); };
+  return el;
+}
+
+const CHANGE_TEXT = {
+  triage: 'Always read', skip: 'Skip', skip_unless: 'Skip unless it mentions', key: 'Key person', normal: 'Normal', noise: 'Noise',
+};
+function renderProposals() {
+  const list = agent.triage.proposals;
+  $('#proposals-card').hidden = !list.length;
+  const box = $('#proposals-list');
+  box.innerHTML = '';
+  for (const p of list) {
+    const el = document.createElement('div');
+    el.className = 'proposal';
+    el.dataset.id = p.id;
+    el.innerHTML = `
+      <div class="ptop"><span class="pkind"></span><b class="ptarget"></b></div>
+      <div class="pchange"><span class="pnow"></span> → <b class="pnew"></b></div>
+      <div class="pwhy"></div>
+      <details><summary>Examples</summary><ul></ul></details>
+      <div class="pbtns"><button class="primary p-accept">Accept</button><button class="p-dismiss">Dismiss</button></div>`;
+    el.querySelector('.pkind').textContent = p.kind === 'sender' ? (p.target.startsWith('*@') ? 'Sender domain' : 'Sender') : 'Person';
+    el.querySelector('.ptarget').textContent = p.target.startsWith('*@') ? `any address at ${p.target.slice(2)}` : p.target;
+    el.querySelector('.pnow').textContent = p.current;
+    el.querySelector('.pnew').textContent = `${CHANGE_TEXT[p.change]}${p.change === 'skip_unless' ? `: ${p.phrases.join(', ')}` : ''}${p.role ? ` (${p.role})` : ''}`;
+    el.querySelector('.pwhy').textContent = `${p.reason}${p.confidence === 'low' ? ' · low confidence' : ''}`;
+    const ul = el.querySelector('ul');
+    for (const x of p.examples || []) { const li = document.createElement('li'); li.textContent = x; ul.appendChild(li); }
+    el.querySelector('.p-accept').onclick = async () => { agent = await window.mcc.agent.proposal(p.id, true); render(); };
+    el.querySelector('.p-dismiss').onclick = async () => { agent = await window.mcc.agent.proposal(p.id, false); render(); };
+    box.appendChild(el);
+  }
+}
+
+for (const b of document.querySelectorAll('#agent-tabs .tab')) {
+  b.onclick = () => { agentTab = b.dataset.tab; remember('mcc.agentTab', agentTab); render(); };
+}
+const triOptions = () => ({ days: Number($('#tri-days').value), unreadOnly: $('#tri-unread').value === '1', fullText: $('#tri-full').checked });
+$('#tri-check').onclick = async () => {
+  agentJob = { kind: 'check', text: 'Starting…', done: 0, total: 1 };
+  render();
+  agent = await window.mcc.agent.triageCheck(triOptions());
+  if (agent.warning) alert(agent.warning);
+  render();
+};
+$('#tri-run').onclick = async () => {
+  agentJob = { kind: 'summarize', text: 'Starting…', done: 0, total: 1 };
+  render();
+  agent = await window.mcc.agent.triageRun();
+  if (agent.warning) alert(agent.warning);
+  render();
+};
+$('#tri-cancel').onclick = () => window.mcc.agent.cancel();
+const saveDaily = async () => {
+  agent = await window.mcc.agent.daily({
+    enabled: $('#daily-on').checked, hour: Number($('#daily-hour').value), maxUSD: Number($('#daily-max').value),
+  });
+  render();
+};
+$('#daily-on').onchange = saveDaily;
+$('#daily-hour').onchange = saveDaily;
+$('#daily-max').onchange = saveDaily;
+window.mcc.on('agent:show-triage', () => { agentTab = 'triage'; setViewMode('agent'); });
 
 // ---------- Drafts ----------
 // Changing a pill, role or phrases only edits a draft: the row stays where it
