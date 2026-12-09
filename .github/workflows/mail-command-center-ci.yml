@@ -4,7 +4,9 @@
 #
 #   feature-test   the regression test (test/regress.js) against mock Google
 #                  pages: unread counts, links, saved passwords and automatic
-#                  sign-in, calendars
+#                  sign-in, calendars; then the email agent's tests
+#                  (test/agent-unit.js, test/agent-e2e.js) against a fake Gmail
+#                  and a fake Claude API
 #   build          Windows and macOS packages build, have their security fuses,
 #                  and start without crashing
 
@@ -16,7 +18,7 @@ on:
       - 'mail-command-center/**'
       - '.github/workflows/mail-command-center-*.yml'
   push:
-    branches: [main]
+    branches: [main, mcc-email-agent]
     paths:
       - 'mail-command-center/**'
       - '.github/workflows/mail-command-center-*.yml'
@@ -47,6 +49,8 @@ jobs:
       - run: npm ci
       - name: Run the feature test
         run: xvfb-run -a -s "-screen 0 1600x1000x24" npm test
+      - name: Run the email agent tests
+        run: xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:agent
 
   build:
     strategy:

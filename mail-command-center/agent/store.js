@@ -1,0 +1,40 @@
+// The agent's files in the app's data folder (never in the repo):
+//   agent.json        – settings: model, "about you" text, the API key
+//                       (encrypted with safeStorage, like saved passwords)
+//   agent-senders.json – the last mailbox scan and the filter rules
+
+const { app, safeStorage } = require('electron');
+const path = require('path');
+const fs = require('fs');
+
+const file = (name) => path.join(app.getPath('userData'), name);
+const readJSON = (name, fallback) => {
+  try { return JSON.parse(fs.readFileSync(file(name), 'utf8')); } catch { return fallback; }
+};
+const writeJSON = (name, data, mode) => {
+  fs.mkdirSync(path.dirname(file(name)), { recursive: true });
+  fs.writeFileSync(file(name), JSON.stringify(data, null, 1), mode ? { mode } : undefined);
+};
+
+const DEFAULT_SETTINGS = { model: 'claude-opus-5-5', profile: '', excluded: [], apiKey: null, spentUSD: 0 };
+let settings = null;
+const getSettings = () => (settings ||= { ...DEFAULT_SETTINGS, ...readJSON('agent.json', {}) });
+const saveSettings = () => writeJSON('agent.json', settings, 0o600);
+
+function setApiKey(key) {
+  if (!safeStorage.isEncryptionAvailable()) throw new Error("Secure storage isn't available on this computer, so the API key can't be saved.");
+  getSettings().apiKey = safeStorage.encryptString(key.trim()).toString('base64');
+  saveSettings();
+}
+function apiKey() {
+  const k = getSettings().apiKey;
+  if (!k) return null;
+  try { return safeStorage.decryptString(Buffer.from(k, 'base64')); } catch { return null; }
+}
+
+let senders = null; // { scannedAt, days, accounts: {id: {label, me, status}}, senders: {key: {...}} }
+const getSenders = () => (senders ||= readJSON('agent-senders.json', { scannedAt: null, days: 0, accounts: {}, senders: {} }));
+const setSenders = (data) => { senders = data; writeJSON('agent-senders.json', senders, 0o600); };
+const saveSenders = () => writeJSON('agent-senders.json', getSenders(), 0o600);
+
+module.exports = { getSettings, saveSettings, setApiKey, apiKey, getSenders, setSenders, saveSenders };

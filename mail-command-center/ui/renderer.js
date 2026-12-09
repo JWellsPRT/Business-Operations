@@ -7,7 +7,7 @@ const $ = (s) => document.querySelector(s);
 let state = { accounts: [] };
 const live = {}; // id -> { unread, email, error }
 let selectedId = null; // the account shown in Mail view
-let viewMode = 'mail'; // 'mail': one account's Gmail · 'calendar': the combined agenda
+let viewMode = 'mail'; // 'mail': one account's Gmail · 'calendar': the combined agenda · 'agent': the email agent
 let hiddenCals = new Set(); // calendars switched off in the sidebar (accounts or other calendars)
 let calData = { events: [], errors: [], updatedAt: null, loading: false, days: 14 };
 const IS_MAC = /Mac/i.test(navigator.platform || navigator.userAgent);
@@ -20,7 +20,7 @@ const VIEW_KEY = 'mcc.view';
 const HIDDEN_KEY = 'mcc.calHidden';
 try {
   selectedId = localStorage.getItem(SELECTED_KEY);
-  if (localStorage.getItem(VIEW_KEY) === 'calendar') viewMode = 'calendar';
+  if (['calendar', 'agent'].includes(localStorage.getItem(VIEW_KEY))) viewMode = localStorage.getItem(VIEW_KEY);
   hiddenCals = new Set(JSON.parse(localStorage.getItem(HIDDEN_KEY) || '[]'));
 } catch { /* storage unavailable */ }
 const remember = (k, v) => { try { localStorage.setItem(k, v); } catch { /* storage unavailable */ } };
@@ -50,18 +50,22 @@ window.addEventListener('resize', syncLayout);
 function render() {
   const { accounts } = state;
   const inCal = viewMode === 'calendar';
+  const inAgent = viewMode === 'agent';
   if (!accounts.some((a) => a.id === selectedId)) selectedId = accounts[0]?.id ?? null;
-  $('#empty').hidden = inCal || accounts.length > 0;
+  $('#empty').hidden = viewMode !== 'mail' || accounts.length > 0;
   document.querySelectorAll('#view-toggle [data-view]').forEach((b) => b.classList.toggle('on', b.dataset.view === viewMode));
   $('#agenda').hidden = !inCal;
-  $('#tiles').hidden = inCal;
-  $('#list-label').textContent = inCal ? 'Calendars' : 'Accounts';
+  $('#agent').hidden = !inAgent;
+  $('#tiles').hidden = viewMode !== 'mail';
+  $('#list-label').textContent = inCal ? 'Calendars' : inAgent ? 'Accounts to audit' : 'Accounts';
   $('#btn-add').textContent = inCal ? '+ Add calendar' : '+ Add account';
   if (inCal) renderAgenda();
+  if (inAgent) renderAgent();
 
   const list = $('#account-list');
   list.innerHTML = '';
   if (inCal) renderCalendarList(list);
+  else if (inAgent) renderAgentAccounts(list);
   else accounts.forEach((a) => {
     const info = live[a.id] || {};
     const li = document.createElement('li');
@@ -99,7 +103,7 @@ function render() {
   Object.values(existing).forEach((t) => t.remove());
 
   const total = Object.values(live).reduce((s, x) => s + (x.unread || 0), 0);
-  $('#total-unread').textContent = inCal ? todayText()
+  $('#total-unread').textContent = inCal ? todayText() : inAgent ? agentSubtitle()
     : total ? `${total.toLocaleString()} unread across ${accounts.length}` : `${accounts.length} account${accounts.length === 1 ? '' : 's'} · inbox zero`;
 
   syncLayout();
@@ -158,7 +162,7 @@ function setViewMode(mode) {
   remember(VIEW_KEY, mode);
   render();
   if (mode === 'calendar') refreshIfStale();
-  else if (selectedId) window.mcc.action(selectedId, 'focus');
+  else if (mode === 'mail' && selectedId) window.mcc.action(selectedId, 'focus');
 }
 
 // Fetch fresh events if the last refresh is more than 5 minutes old.
@@ -548,10 +552,266 @@ window.mcc.on('update:available', ({ version }) => {
   $('#update-banner').hidden = false;
 });
 
+// ---------- Email agent ----------
+// Step 1 connect Claude, step 2 scan + AI review, step 3 approve rules.
+let agent = null; // state from the main process (never includes the API key)
+let agentJob = null; // { kind, text, done, total } while scanning or reviewing
+let rulesTab = 'review';
+let rulesQuery = '';
+let rulesLimit = 150;
+const VERDICTS = { skip: 'Skip', skip_unless: 'Skip unless…', triage: 'Always triage' };
+const money = (n) => (n < 0.01 && n > 0 ? '<$0.01' : `$${n.toFixed(2)}`);
+
+function agentSubtitle() {
+  if (!agent) return '';
+  if (agentJob) return agentJob.kind === 'scan' ? 'Scanning mailboxes…' : 'Claude is reviewing…';
+  const n = agent.senders.length;
+  if (!n) return 'Not set up yet';
+  const approved = agent.senders.filter((x) => x.approved).length;
+  return `${approved} of ${n} sender rules approved`;
+}
+
+// Sidebar in Agent view: which accounts the scan covers.
+function renderAgentAccounts(list) {
+  const excluded = new Set(agent?.settings.excluded || []);
+  state.accounts.forEach((a) => {
+    const on = !excluded.has(a.id);
+    const st = agent?.scan.accounts?.[a.id];
+    const li = document.createElement('li');
+    li.innerHTML = `
+      <button class="nav-item cal-row ${on ? 'on' : ''}">
+        <span class="check"></span>
+        <span class="meta"><div class="name"></div><div class="email"></div></span>
+      </button>`;
+    const btn = li.querySelector('button');
+    btn.style.setProperty('--c', a.color);
+    li.querySelector('.name').textContent = a.label;
+    const em = li.querySelector('.email');
+    em.textContent = !on ? 'Not included'
+      : !st ? 'Not scanned yet'
+        : st.status === 'error' ? `Couldn't scan: ${st.error}`
+          : `${st.conversations} conversations scanned`;
+    if (st?.status === 'error') em.title = st.error;
+    btn.onclick = async () => {
+      if (agentJob) return;
+      if (excluded.has(a.id)) excluded.delete(a.id); else excluded.add(a.id);
+      agent = await window.mcc.agent.settings({ excluded: [...excluded] });
+      render();
+    };
+    list.appendChild(li);
+  });
+}
+
+// Settings fields are filled from saved values only when the page loads or
+// after saving, so a re-render never overwrites what you're typing.
+function fillAgentSettings() {
+  if (!agent) return;
+  const sel = $('#ai-model');
+  sel.innerHTML = '';
+  for (const [id, label] of Object.entries(agent.models)) {
+    const o = document.createElement('option');
+    o.value = id; o.textContent = label;
+    sel.appendChild(o);
+  }
+  sel.value = agent.settings.model;
+  $('#ai-profile').value = agent.settings.profile;
+  $('#ai-key').value = '';
+  $('#ai-key').placeholder = agent.settings.hasKey ? `Saved (${agent.settings.keyHint}). Paste a new key to replace it.` : 'sk-ant-…';
+  $('#ai-forget').checked = false;
+  $('#ai-forget-row').hidden = !agent.settings.hasKey;
+}
+
+function renderAgent() {
+  if (!agent) return;
+  const s = agent.settings;
+  $('#ai-note').textContent = s.hasKey
+    ? `Key saved, encrypted with ${ENCRYPTED_WITH}.${s.spentUSD ? ` Spent so far: ${money(s.spentUSD)}.` : ''}`
+    : `Create a key at console.anthropic.com → API keys. It's stored encrypted with ${ENCRYPTED_WITH}.`;
+
+  const busy = !!agentJob;
+  $('#audit-scan').disabled = busy || !state.accounts.length;
+  $('#audit-scan').textContent = agent.scan.scannedAt ? 'Scan again' : 'Scan mailboxes';
+  $('#audit-cancel').hidden = !busy;
+  $('#audit-review').hidden = busy || !agent.unreviewed;
+  $('#audit-review').disabled = !s.hasKey;
+  $('#audit-review').textContent = `Review ${agent.unreviewed} sender${agent.unreviewed === 1 ? '' : 's'} with Claude (about ${money(agent.estimateUSD)})`;
+  $('#audit-review').title = s.hasKey ? '' : 'Add your API key in step 1 first';
+
+  const prog = $('#audit-progress');
+  prog.hidden = !busy;
+  if (busy) {
+    const pct = agentJob.total ? Math.round((agentJob.done / agentJob.total) * 100) : 0;
+    prog.querySelector('.bar span').style.width = `${Math.max(3, pct)}%`;
+    prog.querySelector('.text').textContent = agentJob.text || '';
+  }
+
+  const sum = $('#audit-summary');
+  sum.innerHTML = '';
+  if (agent.scan.scannedAt && !busy) {
+    const n = agent.senders.length;
+    const p = document.createElement('div');
+    p.textContent = `Last scan ${new Date(agent.scan.scannedAt).toLocaleString()} (${agent.scan.days} days): ${n} sender${n === 1 ? '' : 's'} found`
+      + (agent.unreviewed ? `, ${agent.unreviewed} not reviewed by Claude yet.` : ', all reviewed.');
+    sum.appendChild(p);
+    for (const st of Object.values(agent.scan.accounts || {})) {
+      if (st.status !== 'error') continue;
+      const e = document.createElement('div');
+      e.className = 'acct-status error';
+      e.textContent = `${st.label}: ${st.error}`;
+      sum.appendChild(e);
+    }
+  }
+
+  $('#rules-card').hidden = !agent.senders.some((x) => x.verdict);
+  renderRules();
+}
+
+function renderRules() {
+  const all = agent.senders.filter((x) => x.verdict);
+  const groups = {
+    review: { label: 'Needs your OK', items: all.filter((x) => !x.approved) },
+    skip: { label: 'Skip', items: all.filter((x) => x.verdict === 'skip') },
+    skip_unless: { label: 'Skip unless', items: all.filter((x) => x.verdict === 'skip_unless') },
+    triage: { label: 'Always triage', items: all.filter((x) => x.verdict === 'triage') },
+    all: { label: 'All', items: all },
+  };
+  const tabs = $('#rules-tabs');
+  tabs.innerHTML = '';
+  for (const [k, g] of Object.entries(groups)) {
+    const b = document.createElement('button');
+    b.className = 'tab' + (rulesTab === k ? ' on' : '');
+    b.textContent = g.label;
+    const n = document.createElement('b'); n.textContent = g.items.length;
+    b.appendChild(n);
+    b.onclick = () => { rulesTab = k; rulesLimit = 150; renderRules(); };
+    tabs.appendChild(b);
+  }
+  const confident = all.filter((x) => !x.approved && x.confidence === 'high').length;
+  $('#rules-approve').disabled = !confident;
+  $('#rules-approve').textContent = `Approve all high-confidence (${confident})`;
+
+  const q = rulesQuery.toLowerCase();
+  const items = groups[rulesTab].items.filter((x) => !q
+    || [x.key, ...x.names, x.whatItIs].some((t) => String(t || '').toLowerCase().includes(q)));
+  const list = $('#rules-list');
+  list.innerHTML = '';
+  if (!items.length) {
+    const p = document.createElement('p');
+    p.className = 'muted';
+    p.style.padding = '12px 4px';
+    p.textContent = rulesTab === 'review' && !q ? 'Nothing waiting for your OK.' : 'No senders here.';
+    list.appendChild(p);
+  }
+  items.slice(0, rulesLimit).forEach((x) => list.appendChild(ruleRow(x)));
+  if (items.length > rulesLimit) {
+    const more = document.createElement('div');
+    more.className = 'rules-more';
+    const b = document.createElement('button');
+    b.textContent = `Show ${Math.min(150, items.length - rulesLimit)} more of ${items.length - rulesLimit}`;
+    b.onclick = () => { rulesLimit += 150; renderRules(); };
+    more.appendChild(b);
+    list.appendChild(more);
+  }
+}
+
+function ruleRow(x) {
+  const row = document.createElement('div');
+  row.className = 'rule';
+  row.dataset.key = x.key;
+  row.innerHTML = `
+    <div class="who">
+      <div class="name"></div><div class="addr"></div>
+      <div class="stats"></div>
+      <div class="what"></div>
+    </div>
+    <div class="decide">
+      <div class="choices"></div>
+      <input class="phrases" placeholder="Read anyway when the email mentions… (comma-separated)" />
+      <div class="why"></div>
+    </div>
+    <input type="checkbox" class="approve" title="Approved: this rule is used" />
+    <details><summary>Recent subjects</summary><ul></ul></details>`;
+  row.querySelector('.name').textContent = x.names[0] || x.key;
+  row.querySelector('.addr').textContent = x.key.startsWith('*@') ? `any address at ${x.key.slice(2)}` : x.key;
+  const opened = x.count - x.unread;
+  row.querySelector('.stats').textContent = [
+    `${x.count} email${x.count === 1 ? '' : 's'}`, `opened ${opened}`,
+    x.youEmailed ? "you've emailed them" : '', x.accounts.join(', '), x.sources.join(', '),
+  ].filter(Boolean).join(' · ');
+  row.querySelector('.what').textContent = x.whatItIs || '';
+  const choices = row.querySelector('.choices');
+  for (const [v, label] of Object.entries(VERDICTS)) {
+    const b = document.createElement('button');
+    b.className = 'pill' + (x.verdict === v ? ' on' : '');
+    b.dataset.v = v;
+    b.textContent = label;
+    b.onclick = async () => { agent = await window.mcc.agent.rule({ key: x.key, verdict: v }); render(); };
+    choices.appendChild(b);
+  }
+  const phrases = row.querySelector('.phrases');
+  phrases.hidden = x.verdict !== 'skip_unless';
+  phrases.value = (x.importantWhen || []).join(', ');
+  phrases.onchange = async () => {
+    agent = await window.mcc.agent.rule({ key: x.key, importantWhen: phrases.value.split(',') });
+    render();
+  };
+  const why = row.querySelector('.why');
+  why.textContent = x.decidedBy === 'you' ? 'Set by you' : x.reason ? `Claude: ${x.reason}` : '';
+  if (x.decidedBy !== 'you' && x.confidence) {
+    const c = document.createElement('span');
+    c.className = `conf ${x.confidence}`;
+    c.textContent = `${x.confidence} confidence`;
+    why.appendChild(c);
+  }
+  const ok = row.querySelector('.approve');
+  ok.checked = !!x.approved;
+  ok.onchange = async () => { agent = await window.mcc.agent.rule({ key: x.key, approved: ok.checked }); render(); };
+  const ul = row.querySelector('ul');
+  for (const m of x.samples || []) {
+    const li = document.createElement('li');
+    li.textContent = `${m.subject || '(no subject)'}${m.snippet ? ` — ${m.snippet}` : ''}`;
+    ul.appendChild(li);
+  }
+  return row;
+}
+
+$('#ai-save').onclick = async () => {
+  const apiKey = $('#ai-key').value.trim();
+  $('#ai-key').value = '';
+  agent = await window.mcc.agent.settings({
+    apiKey, forgetKey: $('#ai-forget').checked, model: $('#ai-model').value, profile: $('#ai-profile').value,
+  });
+  if (agent.warning) alert(agent.warning);
+  fillAgentSettings();
+  render();
+};
+$('#audit-scan').onclick = async () => {
+  agentJob = { kind: 'scan', text: 'Starting…', done: 0, total: 1 };
+  render();
+  agent = await window.mcc.agent.scan(Number($('#audit-days').value));
+  if (agent.warning) alert(agent.warning);
+  render();
+};
+$('#audit-review').onclick = async () => {
+  agentJob = { kind: 'review', text: 'Starting…', done: 0, total: 1 };
+  render();
+  agent = await window.mcc.agent.review();
+  if (agent.warning) alert(agent.warning);
+  rulesTab = 'review';
+  render();
+};
+$('#audit-cancel').onclick = () => window.mcc.agent.cancel();
+$('#rules-approve').onclick = async () => { agent = await window.mcc.agent.approveConfident(); render(); };
+$('#rules-search').oninput = (e) => { rulesQuery = e.target.value; rulesLimit = 150; renderRules(); };
+window.mcc.on('agent:progress', (p) => { agentJob = p; if (viewMode === 'agent') render(); });
+window.mcc.on('agent:update', (a) => { agent = a; if (viewMode === 'agent') render(); });
+
 // ---------- Boot ----------
 (async () => {
   state = await window.mcc.getState();
   Object.assign(live, state.live || {});
+  agent = await window.mcc.agent.get();
+  fillAgentSettings();
   calData = await window.mcc.getCalendars();
   render();
 })();

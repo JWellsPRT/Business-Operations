@@ -8,6 +8,7 @@ const fs = require('fs');
 const creds = require('./credentials');
 const updater = require('./updater');
 const calendars = require('./calendars');
+const agent = require('./agent');
 
 const GMAIL_URL = 'https://mail.google.com/mail/u/0/#inbox';
 const CALENDAR_URL = 'https://calendar.google.com/calendar/u/0/r';
@@ -409,6 +410,7 @@ app.whenReady().then(() => {
   buildMenu();
   createWindow();
   updater.start(send);
+  agent.init({ getAccounts: () => state.accounts, partitionFor, send });
   refreshCalendars = calendars.start(
     () => [...state.accounts, ...(state.otherCalendars || [])],
     (data) => send('calendars:update', data));

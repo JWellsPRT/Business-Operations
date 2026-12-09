@@ -7,7 +7,8 @@
   "scripts": {
     "start": "electron .",
     "dist": "electron-builder --win --x64",
-    "test": "electron test/regress.js --no-sandbox --disable-gpu --password-store=basic"
+    "test": "electron test/regress.js --no-sandbox --disable-gpu --password-store=basic",
+    "test:agent": "node test/agent-unit.js && electron test/agent-e2e.js --no-sandbox --disable-gpu --password-store=basic"
   },
   "devDependencies": {
     "@electron/fuses": "^1.8.0",
@@ -29,6 +30,7 @@
       "credentials.js",
       "updater.js",
       "calendars.js",
+      "agent/**/*",
       "ui/**/*",
       "build/icon.png",
       "package.json"
@@ -81,6 +83,7 @@
     }
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "1.19.0",
     "electron-updater": "6.3.9",
     "ical.js": "2.2.1"
   },

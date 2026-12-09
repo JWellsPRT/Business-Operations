@@ -14,10 +14,19 @@ contextBridge.exposeInMainWorld('mcc', {
   refreshCalendars: () => ipcRenderer.send('calendars:refresh'),
   saveOtherCalendar: (c) => ipcRenderer.invoke('othercal:save', c),
   removeOtherCalendar: (id) => ipcRenderer.invoke('othercal:remove', id),
+  agent: {
+    get: () => ipcRenderer.invoke('agent:get'),
+    settings: (s) => ipcRenderer.invoke('agent:settings', s),
+    scan: (days) => ipcRenderer.invoke('agent:scan', days),
+    review: () => ipcRenderer.invoke('agent:review'),
+    cancel: () => ipcRenderer.send('agent:cancel'),
+    rule: (r) => ipcRenderer.invoke('agent:rule', r),
+    approveConfident: () => ipcRenderer.invoke('agent:approve-confident'),
+  },
   installUpdate: () => ipcRenderer.send('update:install'),
   openUpdatePage: () => ipcRenderer.send('update:open'),
   on: (channel, fn) => {
-    const ok = ['account:update', 'nav', 'update:ready', 'update:available', 'calendars:update'];
+    const ok = ['account:update', 'nav', 'update:ready', 'update:available', 'calendars:update', 'agent:progress', 'agent:update'];
     if (ok.includes(channel)) ipcRenderer.on(channel, (_e, p) => fn(p));
   },
 });

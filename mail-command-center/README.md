@@ -23,6 +23,17 @@ Each account runs in its own isolated, persistent browser session, so every acco
 
 Accounts and settings are stored in `%APPDATA%\Mail Command Center` on Windows and `~/Library/Application Support/Mail Command Center` on macOS, and are kept when the app updates.
 
+## Email agent (experimental, `mcc-email-agent` branch)
+
+The **Agent** tab is the start of an AI triage for all accounts. Step one is a sender audit:
+
+1. **Connect Claude**: paste an Anthropic API key (stored encrypted with safeStorage, like passwords) and a short "about you".
+2. **Scan**: a hidden window per account reads Gmail's Promotions, Social, Updates, Forums, no-reply and unsubscribe searches plus Sent, for the last 30/90/180 days. Only sender, subject, preview line and read/unread are read; nothing is opened or changed, and nothing goes to the AI.
+3. **Review with Claude**: senders go 25 per request with cached instructions; Claude answers *skip*, *skip unless* (with the phrases that make an email important) or *always triage*, with a confidence.
+4. **Approve**: only approved rules filter anything. Security, failed-payment, dispute, overdue and legal emails are always triaged regardless of rules (`agent/rules.js`).
+
+Files: `agent/reader.js` (Gmail list reading; every Gmail-layout assumption is in `LIST_PROBE`), `agent/ai.js` (Claude call), `agent/rules.js` (filter decisions), `agent/clean.js` (strips quoted replies, signatures and footers before summarizing; used by the triage step next), `agent/store.js` (`agent.json`, `agent-senders.json` in the app data folder). Tests: `npm run test:agent`.
+
 ## Keeping the browser engine current (automatic)
 
 The app runs Gmail in Electron's built-in Chromium, so Electron has to stay on a supported version. That's automated:

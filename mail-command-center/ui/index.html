@@ -19,6 +19,7 @@
     <div id="view-toggle" class="view-toggle" role="group" aria-label="Show">
       <button data-view="mail"><span class="mail-icon" aria-hidden="true"></span>Mail</button>
       <button data-view="calendar"><span class="cal-icon" aria-hidden="true"></span>Calendar</button>
+      <button data-view="agent"><span class="agent-icon" aria-hidden="true">✦</span>Agent</button>
     </div>
 
     <div class="section-label" id="list-label">Accounts</div>
@@ -44,6 +45,63 @@
       </header>
       <div id="agenda-errors"></div>
       <div id="agenda-body"></div>
+    </section>
+    <section id="agent" hidden>
+      <header class="agenda-head">
+        <div>
+          <h1>Email agent</h1>
+          <div class="agenda-sub">Step one: decide which senders the AI triage can safely skip.</div>
+        </div>
+      </header>
+
+      <section class="card" id="ai-setup">
+        <h2><span class="step">1</span> Connect Claude</h2>
+        <div class="grid2">
+          <label>Anthropic API key
+            <input id="ai-key" type="password" autocomplete="off" spellcheck="false" />
+          </label>
+          <label>Model
+            <select id="ai-model"></select>
+          </label>
+        </div>
+        <label>About you <span class="opt">helps Claude judge what matters to you</span>
+          <textarea id="ai-profile" rows="3" placeholder="e.g. I run Pacific Rim Tonewoods (wholesale tonewood) and two Shopify stores. Customer and supplier emails always matter. Shopify payouts and chargebacks matter; order confirmations don't."></textarea>
+        </label>
+        <div class="row">
+          <button id="ai-save" class="primary">Save</button>
+          <label class="check" id="ai-forget-row" hidden><input type="checkbox" id="ai-forget" /> Remove the saved key</label>
+          <span class="secure-note" id="ai-note"></span>
+        </div>
+      </section>
+
+      <section class="card" id="audit-card">
+        <h2><span class="step">2</span> Audit your senders</h2>
+        <p class="muted">Reads the sender, subject and preview line of promotional, social, update, newsletter and no-reply
+          mail in the accounts ticked in the sidebar. Nothing is opened or marked as read, and the scan itself sends nothing to the AI.</p>
+        <div class="row">
+          <label class="inline">Look back
+            <select id="audit-days"><option value="30">30 days</option><option value="90" selected>90 days</option><option value="180">180 days</option></select>
+          </label>
+          <button id="audit-scan">Scan mailboxes</button>
+          <button id="audit-review" class="primary" hidden>Review with Claude</button>
+          <button id="audit-cancel" hidden>Stop</button>
+        </div>
+        <div id="audit-progress" class="progress" hidden><div class="bar"><span></span></div><div class="text"></div></div>
+        <div id="audit-summary" class="muted"></div>
+      </section>
+
+      <section class="card" id="rules-card" hidden>
+        <h2><span class="step">3</span> Approve the filter rules</h2>
+        <p class="muted">Only approved rules filter anything. Everything else is read by the triage. Emails about security, failed
+          payments, disputes, overdue bills and legal notices are always read, whatever the rule says.</p>
+        <div class="row">
+          <div id="rules-tabs" class="tabs"></div>
+          <input id="rules-search" type="search" placeholder="Search senders" />
+          <span class="spacer"></span>
+          <button id="rules-approve">Approve all high-confidence</button>
+        </div>
+        <div id="rules-list"></div>
+      </section>
     </section>
     <div id="empty" hidden>
       <div class="empty-card">
