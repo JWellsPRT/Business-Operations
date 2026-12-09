@@ -673,6 +673,27 @@ function renderAgent() {
   renderRules();
 }
 
+// ---------- Drafts ----------
+// Changing a pill, role or phrases only edits a draft: the row stays where it
+// is, marked "changed", until you tick its checkbox. Then the change is saved
+// and the row moves to wherever it now belongs.
+const ruleDrafts = new Map();
+const personDrafts = new Map();
+const phraseList = (v) => String(v || '').split(',').map((t) => t.trim().toLowerCase()).filter(Boolean).join(', ');
+
+function showDraftState(row, dirty, undo) {
+  row.classList.toggle('dirty', dirty);
+  const note = row.querySelector('.draft-note');
+  note.hidden = !dirty;
+  note.querySelector('button').onclick = undo;
+  const ok = row.querySelector('.approve');
+  if (dirty) { ok.checked = false; ok.disabled = false; ok.title = 'Save this change'; }
+}
+function blockEnter(input) {
+  input.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); input.blur(); } };
+}
+const DRAFT_NOTE = '<div class="draft-note" hidden>Changed — tick the box to save <button type="button" class="link">Undo</button></div>';
+
 // ---------- Your people ----------
 let peopleTab = 'key';
 let peopleQuery = '';
@@ -739,6 +760,7 @@ function personRow(p) {
       <div class="choices"></div>
       <input class="role" placeholder="Role, e.g. machine shop lead" />
       <div class="why"></div>
+      ${DRAFT_NOTE}
     </div>
     <input type="checkbox" class="approve" title="Confirmed" />
     <details><summary>Recent subjects</summary><ul></ul></details>`;
@@ -751,18 +773,28 @@ function personRow(p) {
   row.querySelector('.stats').textContent = [
     p.sentTo ? `you wrote ${p.sentTo}` : 'you never wrote', `they wrote ${p.received}`, p.accounts.join(', '),
   ].filter(Boolean).join(' · ');
+  const d = personDrafts.get(p.email) || {};
+  const tier = d.tier ?? p.tier;
+  const update = (change) => {
+    const next = { ...(personDrafts.get(p.email) || {}), ...change };
+    if (next.tier === p.tier) delete next.tier;
+    if (next.role !== undefined && next.role.trim() === (p.role || '')) delete next.role;
+    if (Object.keys(next).length) personDrafts.set(p.email, next); else personDrafts.delete(p.email);
+  };
+  const undo = () => { personDrafts.delete(p.email); row.replaceWith(personRow(p)); };
   const choices = row.querySelector('.choices');
   for (const [t, label] of Object.entries(TIER_LABELS)) {
     const b = document.createElement('button');
-    b.className = 'pill' + (p.tier === t ? ' on' : '');
+    b.className = 'pill' + (tier === t ? ' on' : '');
     b.dataset.t = t;
     b.textContent = label;
-    b.onclick = async () => { agent = await window.mcc.agent.person({ email: p.email, tier: t }); render(); };
+    b.onclick = () => { update({ tier: t }); row.replaceWith(personRow(p)); };
     choices.appendChild(b);
   }
   const role = row.querySelector('.role');
-  role.value = p.role || '';
-  role.onchange = async () => { agent = await window.mcc.agent.person({ email: p.email, role: role.value }); render(); };
+  role.value = d.role ?? (p.role || '');
+  blockEnter(role);
+  role.oninput = () => { update({ role: role.value }); showDraftState(row, personDrafts.has(p.email), undo); };
   const why = row.querySelector('.why');
   why.textContent = p.decidedBy === 'you' ? 'Set by you' : p.reason ? `Claude: ${p.reason}` : '';
   if (p.decidedBy !== 'you' && p.confidence) {
@@ -774,7 +806,14 @@ function personRow(p) {
   const ok = row.querySelector('.approve');
   ok.checked = !!p.confirmed;
   ok.disabled = !p.tier;
-  ok.onchange = async () => { agent = await window.mcc.agent.person({ email: p.email, confirmed: ok.checked }); render(); };
+  ok.onchange = async () => {
+    const draft = personDrafts.get(p.email);
+    if (draft && !ok.checked) return;
+    personDrafts.delete(p.email);
+    agent = await window.mcc.agent.person({ email: p.email, ...(draft || {}), confirmed: draft ? true : ok.checked });
+    render();
+  };
+  showDraftState(row, personDrafts.has(p.email), undo);
   const ul = row.querySelector('ul');
   for (const m of p.samples || []) {
     const li = document.createElement('li');
@@ -860,6 +899,7 @@ function ruleRow(x) {
       <div class="choices"></div>
       <input class="phrases" placeholder="Read anyway when the email mentions… (comma-separated)" />
       <div class="why"></div>
+      ${DRAFT_NOTE}
     </div>
     <input type="checkbox" class="approve" title="Approved: this rule is used" />
     <details><summary>Recent subjects</summary><ul></ul></details>`;
@@ -871,22 +911,29 @@ function ruleRow(x) {
     x.youEmailed ? "you've emailed them" : '', x.accounts.join(', '), x.sources.join(', '),
   ].filter(Boolean).join(' · ');
   row.querySelector('.what').textContent = x.whatItIs || '';
+  const d = ruleDrafts.get(x.key) || {};
+  const verdict = d.verdict ?? x.verdict;
+  const update = (change) => {
+    const next = { ...(ruleDrafts.get(x.key) || {}), ...change };
+    if (next.verdict === x.verdict) delete next.verdict;
+    if (next.importantWhen !== undefined && phraseList(next.importantWhen) === phraseList((x.importantWhen || []).join(','))) delete next.importantWhen;
+    if (Object.keys(next).length) ruleDrafts.set(x.key, next); else ruleDrafts.delete(x.key);
+  };
+  const undo = () => { ruleDrafts.delete(x.key); row.replaceWith(ruleRow(x)); };
   const choices = row.querySelector('.choices');
   for (const [v, label] of Object.entries(VERDICTS)) {
     const b = document.createElement('button');
-    b.className = 'pill' + (x.verdict === v ? ' on' : '');
+    b.className = 'pill' + (verdict === v ? ' on' : '');
     b.dataset.v = v;
     b.textContent = label;
-    b.onclick = async () => { agent = await window.mcc.agent.rule({ key: x.key, verdict: v }); render(); };
+    b.onclick = () => { update({ verdict: v }); row.replaceWith(ruleRow(x)); };
     choices.appendChild(b);
   }
   const phrases = row.querySelector('.phrases');
-  phrases.hidden = x.verdict !== 'skip_unless';
-  phrases.value = (x.importantWhen || []).join(', ');
-  phrases.onchange = async () => {
-    agent = await window.mcc.agent.rule({ key: x.key, importantWhen: phrases.value.split(',') });
-    render();
-  };
+  phrases.hidden = verdict !== 'skip_unless';
+  phrases.value = d.importantWhen ?? (x.importantWhen || []).join(', ');
+  blockEnter(phrases);
+  phrases.oninput = () => { update({ importantWhen: phrases.value }); showDraftState(row, ruleDrafts.has(x.key), undo); };
   const why = row.querySelector('.why');
   why.textContent = x.decidedBy === 'you' ? 'Set by you' : x.reason ? `Claude: ${x.reason}` : '';
   if (x.decidedBy !== 'you' && x.confidence) {
@@ -897,7 +944,17 @@ function ruleRow(x) {
   }
   const ok = row.querySelector('.approve');
   ok.checked = !!x.approved;
-  ok.onchange = async () => { agent = await window.mcc.agent.rule({ key: x.key, approved: ok.checked }); render(); };
+  ok.onchange = async () => {
+    const draft = ruleDrafts.get(x.key);
+    if (draft && !ok.checked) return;
+    ruleDrafts.delete(x.key);
+    const change = { key: x.key, approved: draft ? true : ok.checked };
+    if (draft?.verdict) change.verdict = draft.verdict;
+    if (draft?.importantWhen !== undefined) change.importantWhen = draft.importantWhen.split(',');
+    agent = await window.mcc.agent.rule(change);
+    render();
+  };
+  showDraftState(row, ruleDrafts.has(x.key), undo);
   const ul = row.querySelector('ul');
   for (const m of x.samples || []) {
     const li = document.createElement('li');

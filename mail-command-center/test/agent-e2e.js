@@ -177,9 +177,17 @@ app.whenReady().then(async () => {
   check('skip-unless phrase still triaged', agentMod.shouldTriage({ from: 'no-reply@shopify.com', subject: 'Payout failed' }).action === 'triage'
     && agentMod.shouldTriage({ from: 'no-reply@shopify.com', subject: 'Order #1009 confirmed' }).action === 'skip');
   await ui(`document.querySelector('#rules-list .rule [data-v=triage]').click()`); await sleep(500);
+  const a3a = await ui('window.mcc.agent.get()');
+  check('changing a rule only drafts it: row stays put, nothing saved',
+    (await ui(`document.querySelectorAll('#rules-list .rule').length`)) === 1
+    && (await ui(`document.querySelector('#rules-list .rule').classList.contains('dirty')`))
+    && (await ui(`document.querySelector('#rules-list .rule [data-v=triage]').classList.contains('on')`))
+    && a3a.senders.find((x) => x.key === '*@mail.shop.com').verdict !== 'triage');
+  await ui(`document.querySelector('#rules-list .rule .approve').click()`); await sleep(500);
   const a3 = await ui('window.mcc.agent.get()');
   const shop = a3.senders.find((x) => x.key === '*@mail.shop.com');
-  check('your change counts as approval', shop.verdict === 'triage' && shop.decidedBy === 'you' && shop.approved);
+  check('ticking the box saves and moves it', shop.verdict === 'triage' && shop.decidedBy === 'you' && shop.approved
+    && (await ui(`document.querySelectorAll('#rules-list .rule').length`)) === 0);
 
   // 4b. People
   check('people card lists everyone', !(await ui(`document.querySelector('#people-card').hidden`)) && (await ui(`document.querySelectorAll('#people-tabs .tab')[0].textContent`)) === 'Key2');
@@ -192,9 +200,15 @@ app.whenReady().then(async () => {
   const a5 = await ui('window.mcc.agent.get()');
   const buyer = a5.people.find((p) => p.email === 'buyer@ssbshop.com');
   check('you can add someone the scan missed', buyer?.tier === 'key' && buyer.confirmed && buyer.role === 'top SSB wholesale buyer');
-  await ui(`[...document.querySelectorAll('#people-list .rule')].find((r) => r.dataset.email === 'alisonwattie@gmail.com').querySelector('[data-t=normal]').click()`); await sleep(500);
+  const alison = `[...document.querySelectorAll('#people-list .rule')].find((r) => r.dataset.email === 'alisonwattie@gmail.com')`;
+  await ui(`${alison}.querySelector('[data-t=normal]').click()`); await sleep(500);
+  await ui(`const r = ${alison}.querySelector('.role'); r.value = 'designer (SSB)'; r.dispatchEvent(new Event('input')); r.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); r.dispatchEvent(new Event('change'))`); await sleep(500);
+  const a6a = await ui('window.mcc.agent.get()');
+  check('tier and role edits wait for the checkbox (Enter does not save)', a6a.people.find((p) => p.email === 'alisonwattie@gmail.com').tier === 'key'
+    && (await ui(`!!${alison} && ${alison}.classList.contains('dirty')`)));
+  await ui(`${alison}.querySelector('.approve').click()`); await sleep(500);
   const a6 = await ui('window.mcc.agent.get()');
-  check('changing a tier confirms it', a6.people.find((p) => p.email === 'alisonwattie@gmail.com').tier === 'normal' && a6.people.find((p) => p.email === 'alisonwattie@gmail.com').decidedBy === 'you');
+  check('ticking saves tier and role together', a6.people.find((p) => p.email === 'alisonwattie@gmail.com').role === 'designer (SSB)' && a6.people.find((p) => p.email === 'alisonwattie@gmail.com').confirmed && a6.people.find((p) => p.email === 'alisonwattie@gmail.com').tier === 'normal' && a6.people.find((p) => p.email === 'alisonwattie@gmail.com').decidedBy === 'you');
   check('new-account emails always read', agentMod.shouldTriage({ from: 'news@brand.com', subject: 'Welcome to your new store' }).action === 'triage');
 
   // 5. Rescan keeps decisions and doesn't re-bill
@@ -207,7 +221,7 @@ app.whenReady().then(async () => {
 
   const shot = process.env.MCC_SHOT;
   if (shot) {
-    await ui(`document.querySelector('#people-tabs .tab:last-child').click(); document.querySelector('#people-card').scrollIntoView()`); await sleep(300);
+    await ui(`document.querySelector('#people-tabs .tab:last-child').click(); document.querySelector('#people-card').scrollIntoView(); document.querySelector('#people-list .rule [data-t=noise]').click()`); await sleep(300);
     fs.writeFileSync(shot, (await mainWin.webContents.capturePage()).toPNG());
   }
   console.log(`\n${pass} passed, ${fail} failed`);

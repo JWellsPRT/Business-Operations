@@ -318,19 +318,18 @@ function init(c) {
     return { ...uiState(), warning: out.error || out.warning || null };
   });
   ipcMain.on('agent:cancel', () => { if (job) job.cancelled = true; });
-  // You change a rule: that counts as approving it.
+  // The UI holds your edits as a draft and sends them only when you tick the
+  // row's checkbox, together with approved:true, so nothing moves while you edit.
   ipcMain.handle('agent:rule', (_e, { key, verdict, importantWhen, approved }) => {
     const x = store.getSenders().senders[key];
     if (!x) return uiState();
     if (verdict && ['skip', 'skip_unless', 'triage'].includes(verdict)) {
       x.verdict = verdict;
       x.decidedBy = 'you';
-      x.approved = true;
     }
     if (Array.isArray(importantWhen)) {
       x.importantWhen = importantWhen.map((p) => String(p).trim().toLowerCase()).filter(Boolean).slice(0, 12);
       x.decidedBy = 'you';
-      x.approved = true;
     }
     if (typeof approved === 'boolean') x.approved = approved;
     store.saveSenders();
@@ -341,7 +340,7 @@ function init(c) {
     store.saveSenders();
     return uiState();
   });
-  // You set a person's tier or role: that confirms it.
+  // Tier and role edits arrive together with confirmed:true when you tick the box.
   ipcMain.handle('agent:person', (_e, { email, tier, role, confirmed, add }) => {
     const data = store.getSenders();
     data.people ||= {};
@@ -355,8 +354,9 @@ function init(c) {
     }
     const p = data.people[addr];
     if (!p) return uiState();
-    if (TIERS.includes(tier)) { p.tier = tier; p.decidedBy = 'you'; p.confirmed = true; }
-    if (typeof role === 'string') { p.role = role.trim().slice(0, 80); p.decidedBy = 'you'; p.confirmed = true; }
+    if (TIERS.includes(tier)) { p.tier = tier; p.decidedBy = 'you'; }
+    if (typeof role === 'string') { p.role = role.trim().slice(0, 80); p.decidedBy = 'you'; }
+    if (add && TIERS.includes(tier)) p.confirmed = true; // adding someone is itself a deliberate choice
     if (typeof confirmed === 'boolean') p.confirmed = confirmed;
     store.saveSenders();
     return uiState();

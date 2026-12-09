@@ -261,7 +261,7 @@ details.help p { margin: 4px 0 0; }
 }
 .card textarea { resize: vertical; }
 .card input:focus, .card select:focus, .card textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
-.card button:not(.tab):not(.pill) { padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel-2); }
+.card button:not(.tab):not(.pill):not(.link) { padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel-2); }
 .card button.primary:not(.pill) { background: var(--accent); border-color: var(--accent); color: #fff; }
 .card button:disabled { opacity: .5; cursor: default; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
@@ -293,6 +293,10 @@ details.help p { margin: 4px 0 0; }
 .phrases { width: 100%; margin-top: 6px; padding: 6px 8px; border-radius: 7px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font: inherit; font-size: 12px; }
 .conf { font-size: 11px; padding: 1px 6px; border-radius: 4px; border: 1px solid var(--line); margin-left: 6px; }
 .conf.low, .conf.medium { color: #f5a524; border-color: #6b4d1a; }
+.rule.dirty { background: color-mix(in srgb, #f5a524 10%, transparent); box-shadow: inset 3px 0 0 #f5a524; }
+.rule.dirty .approve { outline: 2px solid #f5a524; outline-offset: 2px; }
+.draft-note { font-size: 12px; color: #b26b00; margin-top: 4px; }
+.draft-note .link { background: none; border: 0; padding: 0 0 0 6px; color: inherit; text-decoration: underline; cursor: pointer; font: inherit; }
 .approve { width: 22px; height: 22px; margin-top: 4px; accent-color: #30a46c; }
 .rules-more { padding: 12px 4px; border-top: 1px solid var(--line); }
 .add-person input[type=search] { flex: 1 1 200px; }
