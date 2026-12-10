@@ -29,6 +29,7 @@ contextBridge.exposeInMainWorld('mcc', {
     ask: (key, question) => ipcRenderer.invoke('agent:ask', { key, question }),
     triageMove: (key, bucket) => ipcRenderer.invoke('agent:triage-move', { key, bucket }),
     triageDone: (key, done) => ipcRenderer.invoke('agent:triage-done', { key, done }),
+    archiveOnDone: (on) => ipcRenderer.invoke('agent:archive-on-done', on),
     proposal: (id, accept) => ipcRenderer.invoke('agent:proposal', { id, accept }),
     openThread: (account, thread) => ipcRenderer.send('agent:open-thread', { account, thread }),
     daily: (d) => ipcRenderer.invoke('agent:daily', d),

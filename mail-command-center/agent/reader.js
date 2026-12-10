@@ -159,6 +159,27 @@ const MARK_UNREAD = `(() => {
 // first. `subject` is only used to recognise the thread if Gmail doesn't tag
 // it with its id. Throws ReadError if it can't be read; the caller falls back
 // to the preview line.
+// Presses one of Gmail's toolbar buttons by its label, e.g. "Archive".
+const PRESS_BUTTON = (labels) => `(() => {
+  ${PRESS}
+  const sel = ${JSON.stringify(labels)}.map((l) => '[aria-label="' + l + '"], [data-tooltip="' + l + '"]').join(', ');
+  const b = [...document.querySelectorAll(sel)].find(shown);
+  if (!b) return false;
+  press(b);
+  return true;
+})()`;
+
+async function pressButton(w, labels, tries = 10) {
+  for (let i = 0; i < tries; i++) {
+    if (await w.webContents.executeJavaScript(PRESS_BUTTON(labels), true).catch(() => false)) {
+      await sleep(800); // let Gmail send the change before the window closes
+      return true;
+    }
+    await sleep(300);
+  }
+  return false;
+}
+
 async function readThread(w, id, { subject = '', wasUnread = false, timeout = 20_000 } = {}) {
   if (!/^[0-9a-f]{6,24}$/i.test(id)) throw new ReadError('unexpected thread id');
   const onGmail = (() => { try { return new URL(w.webContents.getURL()).hostname === 'mail.google.com'; } catch { return false; } })();
@@ -187,4 +208,17 @@ async function readThread(w, id, { subject = '', wasUnread = false, timeout = 20
   return { ...res, restored };
 }
 
-module.exports = { openReader, search, readThread, ReadError, LIST_PROBE };
+// Done: opening the thread marks it read; then Gmail's own Archive button.
+async function archiveThread(w, id, { subject = '' } = {}) {
+  await readThread(w, id, { subject });
+  if (!(await pressButton(w, ['Archive']))) throw new ReadError("couldn't find Gmail's Archive button");
+}
+
+// Not done: Gmail's "Move to Inbox", and unread again if it was unread.
+async function unarchiveThread(w, id, { subject = '', markUnread = false } = {}) {
+  await readThread(w, id, { subject });
+  if (!(await pressButton(w, ['Move to Inbox', 'Move to inbox']))) throw new ReadError("couldn't find Gmail's Move to Inbox button");
+  if (markUnread && !(await pressButton(w, ['Mark as unread']))) throw new ReadError("moved back to the inbox, but couldn't mark it unread");
+}
+
+module.exports = { openReader, search, readThread, archiveThread, unarchiveThread, ReadError, LIST_PROBE };

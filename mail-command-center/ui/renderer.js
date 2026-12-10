@@ -562,7 +562,7 @@ let rulesLimit = 150;
 const VERDICTS = { skip: 'Skip', skip_unless: 'Skip unless…', triage: 'Always triage' };
 const money = (n) => (n < 0.01 && n > 0 ? '<$0.01' : `$${n.toFixed(2)}`);
 
-const JOB_TEXT = { scan: 'Scanning mailboxes…', review: 'Claude is reviewing…', check: 'Checking inboxes…', summarize: 'Claude is triaging…', ask: 'Claude is answering…' };
+const JOB_TEXT = { scan: 'Scanning mailboxes…', review: 'Claude is reviewing…', check: 'Checking inboxes…', summarize: 'Claude is triaging…', ask: 'Claude is answering…', done: 'Updating Gmail…' };
 function agentSubtitle() {
   if (!agent) return '';
   if (agentJob) return JOB_TEXT[agentJob.kind] || 'Working…';
@@ -709,6 +709,7 @@ function fillTriageControls() {
   $('#tri-days').value = String(tr.days ?? 7);
   $('#tri-cap').value = String(tr.capUSD);
   $('#tri-full').checked = tr.fullText !== false;
+  $('#tri-archive').checked = tr.archiveOnDone;
   const hour = $('#daily-hour');
   if (!hour.options.length) {
     for (let h = 0; h < 24; h++) {
@@ -860,8 +861,10 @@ function triItem(t) {
     setViewMode('mail');
   };
   const done = el.querySelector('.t-done');
-  done.textContent = t.done ? 'Not done' : 'Done';
-  done.onclick = async () => { agent = await window.mcc.agent.triageDone(t.key, !t.done); render(); };
+  done.textContent = doingKey === t.key ? (t.done ? 'Putting back…' : 'Archiving…') : t.done ? 'Not done' : 'Done';
+  done.title = agent.triage.archiveOnDone ? (t.done ? 'Show it again here and move it back to the Gmail inbox' : 'Mark read and archive in Gmail') : '';
+  done.disabled = !!agentJob;
+  done.onclick = () => setDone(t, !t.done);
   const mv = el.querySelector('.t-move');
   for (const [b, label] of Object.entries(MOVE_TO)) {
     if (b === t.bucket) continue;
@@ -872,6 +875,19 @@ function triItem(t) {
   wireAsk(el, t);
   return el;
 }
+
+let doingKey = null;
+async function setDone(t, done) {
+  if (agentJob) return;
+  doingKey = t.key;
+  agentJob = { kind: 'done', text: '', done: 0, total: 1 };
+  render();
+  agent = await window.mcc.agent.triageDone(t.key, done);
+  doingKey = null;
+  if (agent.warning) alert(agent.warning);
+  render();
+}
+$('#tri-archive').onchange = async () => { agent = await window.mcc.agent.archiveOnDone($('#tri-archive').checked); render(); };
 
 // ---------- Ask Claude about one email ----------
 const QUICK_ASKS = [
@@ -946,7 +962,7 @@ function wireAsk(el, t) {
   out.querySelector('.a-copy').onclick = () => navigator.clipboard.writeText(a.answer).catch(() => {});
   const md = out.querySelector('.a-done');
   md.hidden = a.status !== 'done' || t.done;
-  md.onclick = async () => { agent = await window.mcc.agent.triageDone(t.key, true); render(); };
+  md.onclick = () => setDone(t, true);
 }
 
 const CHANGE_TEXT = {

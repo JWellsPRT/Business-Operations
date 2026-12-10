@@ -87,9 +87,11 @@ function draw() {
   if (t) {
     const th = THREADS[t[1]];
     if (!th) return;
-    document.getElementById('app').innerHTML = '<div role="button" aria-label="Mark as unread" id="unread">Mark as unread</div><div role="main"><h2 class="hP" data-legacy-thread-id="' + t[1] + '">' + esc(th.subject) + '</h2>' +
+    document.getElementById('app').innerHTML = '<div role="button" aria-label="Mark as unread" id="unread">Mark as unread</div><div role="button" data-tooltip="Archive" id="archive">Archive</div><div role="button" aria-label="Move to Inbox" id="inbox">Move to Inbox</div><div role="main"><h2 class="hP" data-legacy-thread-id="' + t[1] + '">' + esc(th.subject) + '</h2>' +
       th.messages.map((m) => '<div class="adn" data-legacy-message-id="' + m.id + '"><span class="gD" email="' + esc(m.email) + '" name="' + esc(m.name) + '">' + esc(m.name) + '</span><span class="g3" title="Tue, Dec 9, 2026, 3:14 PM">3:14 PM</span><div class="a3s" style="white-space:pre-wrap">' + esc(m.body) + '</div></div>').join('') + '</div>';
     document.getElementById('unread').addEventListener('mousedown', () => fetch('https://mail.google.com/__unread/' + t[1]));
+    document.getElementById('archive').addEventListener('mousedown', () => fetch('https://mail.google.com/__act/archive/' + t[1]));
+    document.getElementById('inbox').addEventListener('mousedown', () => fetch('https://mail.google.com/__act/inbox/' + t[1]));
     return;
   }
   const m = decodeURIComponent(location.hash).match(/^#search\\/(.*?)(?:\\/p(\\d+))?$/);
@@ -107,10 +109,12 @@ setTimeout(draw, 250);
 window.addEventListener('hashchange', () => { document.getElementById('app').innerHTML = ''; setTimeout(draw, 150); });
 </script>`;
 const markedUnread = [];
+const gmailActions = [];
 app.on('session-created', (ses) => ses.protocol.handle('https', (req) => {
   const id = (ses.storagePath?.match(/acct-(\w)/) || [])[1];
   const u = new URL(req.url);
   if (u.hostname === 'mail.google.com' && u.pathname.startsWith('/__unread/')) { markedUnread.push(u.pathname.slice(10)); return new Response('ok'); }
+  if (u.hostname === 'mail.google.com' && u.pathname.startsWith('/__act/')) { gmailActions.push(u.pathname.slice(7)); return new Response('ok'); }
   if (u.hostname === 'mail.google.com') {
     if (id === 'c') return Response.redirect('https://accounts.google.com/v3/signin/identifier', 302);
     return new Response(GMAIL_PAGE(id), { headers: { 'content-type': 'text/html' } });
@@ -319,10 +323,19 @@ app.whenReady().then(async () => {
   check('subject filter skips only the reports', own('aaaa06').bucket === 'skipped' && own('aaaa07').bucket === 'skipped' && own('aaaa0a').bucket !== 'skipped' && own('aaaa0a').bucket !== null
     && /subject filter/.test(own('aaaa06').ruleWhy));
   await ui(`document.querySelector('[data-key="a:aaaa03"] .t-move').value = 'fyi'; document.querySelector('[data-key="a:aaaa03"] .t-move').dispatchEvent(new Event('change'))`); await sleep(500);
-  await ui(`document.querySelector('[data-key="a:aaaa02"] .t-done').click()`); await sleep(500);
+  await ui(`document.querySelector('[data-key="a:aaaa02"] .t-done').click()`); await sleep(500); await waitIdle();
   const t3 = (await ui('window.mcc.agent.get()')).triage;
   check('moving a thread records a correction', t3.corrections === 1 && t3.threads.find((t) => t.thread === 'aaaa03').bucket === 'fyi');
   check('done hides it from Needs you', t3.threads.find((t) => t.thread === 'aaaa02').done && (await ui(`document.querySelector('.tri-done [data-key="a:aaaa02"]') !== null`)));
+  check('done archives it in Gmail', gmailActions.join() === 'archive/aaaa02' && t3.threads.find((t) => t.thread === 'aaaa02').archived, JSON.stringify(gmailActions));
+  await ui(`document.querySelector('.tri-done').open = true; document.querySelector('[data-key="a:aaaa02"] .t-done').click()`); await sleep(500); await waitIdle();
+  const t3b = (await ui('window.mcc.agent.get()')).triage.threads.find((t) => t.thread === 'aaaa02');
+  check('not done moves it back to the inbox, unread', gmailActions.join() === 'archive/aaaa02,inbox/aaaa02' && !t3b.done && !t3b.archived
+    && markedUnread.filter((x) => x === 'aaaa02').length === 2, JSON.stringify({ gmailActions, markedUnread }));
+  await ui(`document.querySelector('#tri-archive').click()`); await sleep(300);
+  await ui(`document.querySelector('[data-key="a:aaaa02"] .t-done').click()`); await sleep(500); await waitIdle();
+  check('with archiving off, done changes nothing in Gmail', gmailActions.length === 2 && (await ui('window.mcc.agent.get()')).triage.threads.find((t) => t.thread === 'aaaa02').done);
+  await ui(`document.querySelector('#tri-archive').click()`); await sleep(300);
   const before2 = requests.length;
   await ui(`document.querySelector('#tri-check').click()`); await sleep(500); await waitIdle();
   const t4 = (await ui('window.mcc.agent.get()')).triage;
@@ -359,4 +372,4 @@ app.whenReady().then(async () => {
   fs.rmSync(DATA, { recursive: true, force: true });
   app.exit(fail ? 1 : 0);
 });
-setTimeout(() => { console.log('FAIL  test timed out'); app.exit(1); }, 240_000).unref();
+setTimeout(() => { console.log('FAIL  test timed out'); app.exit(1); }, 420_000).unref();

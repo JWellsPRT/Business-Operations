@@ -410,7 +410,11 @@ function init(c) {
     return { ...uiState(), warning: out.error || out.warning || null };
   });
   ipcMain.handle('agent:triage-move', (_e, { key, bucket }) => { triage.move(String(key), String(bucket)); return uiState(); });
-  ipcMain.handle('agent:triage-done', (_e, { key, done }) => { triage.markDone(String(key), !!done); return uiState(); });
+  ipcMain.handle('agent:triage-done', async (_e, { key, done }) => {
+    const out = await withJob('done', () => triage.markDone(hooks(), String(key), !!done));
+    return { ...uiState(), warning: out.error || out.warning || null };
+  });
+  ipcMain.handle('agent:archive-on-done', (_e, on) => { triage.setArchiveOnDone(!!on); return uiState(); });
   ipcMain.handle('agent:proposal', (_e, { id, accept }) => {
     if (accept) triage.acceptProposal(String(id)); else triage.dismissProposal(String(id));
     return uiState();

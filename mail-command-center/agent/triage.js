@@ -449,10 +449,47 @@ function move(key, bucket) {
   store.saveTriage();
 }
 
-function markDone(key, done) {
-  const t = store.getTriage().threads[key];
-  if (!t) return;
+// Done hides a thread here until a new message arrives. With "archive on
+// Done" (the default) it's also marked read and archived in Gmail, and
+// "Not done" moves it back to the inbox (and unread, if it was).
+async function markDone(h, key, done) {
+  const data = store.getTriage();
+  const t = data.threads[key];
+  if (!t) return {};
+  const archive = data.archiveOnDone !== false;
+  let warning = null;
+  if (archive && done && !t.archived) {
+    h.progress({ text: `Archiving "${t.subject || '(no subject)'}" in Gmail…` });
+    const w = reader.openReader(h.partitionFor(t.account));
+    try {
+      await reader.archiveThread(w, t.thread, { subject: t.subject });
+      t.archived = { wasUnread: !!t.unread, at: new Date().toISOString() };
+      t.unread = false;
+    } catch (err) {
+      warning = `Marked done here, but it couldn't be archived in Gmail (${err.message}).`;
+    } finally {
+      if (!w.isDestroyed()) w.destroy();
+    }
+  } else if (!done && t.archived) {
+    h.progress({ text: `Moving "${t.subject || '(no subject)'}" back to the inbox…` });
+    const w = reader.openReader(h.partitionFor(t.account));
+    try {
+      await reader.unarchiveThread(w, t.thread, { subject: t.subject, markUnread: t.archived.wasUnread });
+      t.unread = t.archived.wasUnread;
+      t.archived = null;
+    } catch (err) {
+      warning = `Back on the list here, but it couldn't be moved back to the inbox in Gmail (${err.message}).`;
+    } finally {
+      if (!w.isDestroyed()) w.destroy();
+    }
+  }
   t.done = done ? t.sig : null; // a new message brings it back
+  store.saveTriage();
+  return { warning };
+}
+
+function setArchiveOnDone(on) {
+  store.getTriage().archiveOnDone = !!on;
   store.saveTriage();
 }
 
@@ -531,12 +568,12 @@ function uiTriage(model) {
     from: t.from, fromName: t.fromName, when: t.when, snippet: t.snippet, unread: t.unread,
     bucket: bucketOf(t), movedByYou: !!(t.userBucket && t.userBucketSig === t.sig),
     keyPerson: !!t.rule?.key, ruleWhy: t.rule?.why || '', ruleKey: t.ruleKey, filtered: t.rule?.action === 'skip',
-    asks: t.asks || [], fromYou: !!t.me && t.from === t.me,
+    asks: t.asks || [], fromYou: !!t.me && t.from === t.me, archived: !!t.archived,
     done: t.done === t.sig, result: t.result?.sig === t.sig ? t.result : null,
   }));
   const todo = pending();
   return {
-    checkedAt: data.checkedAt, days: data.days, unreadOnly: data.unreadOnly, fullText: data.fullText, capUSD: data.capUSD || 2,
+    checkedAt: data.checkedAt, days: data.days, unreadOnly: data.unreadOnly, fullText: data.fullText, capUSD: data.capUSD || 2, archiveOnDone: data.archiveOnDone !== false,
     accounts: data.accounts, threads: list, pending: todo.length,
     estimateUSD: ai.estimateTriage(model, data.fullText ? todo.length : 0, data.fullText ? 0 : todo.length),
     proposals: Object.values(data.proposals || {}).filter((p) => p.status === 'open'),
@@ -544,4 +581,4 @@ function uiTriage(model) {
   };
 }
 
-module.exports = { check, summarize, suggest, ask, acceptProposal, dismissProposal, move, markDone, uiTriage, pending, DAYS, BUCKET_LABEL };
+module.exports = { check, summarize, suggest, ask, acceptProposal, dismissProposal, move, markDone, setArchiveOnDone, uiTriage, pending, DAYS, BUCKET_LABEL };
