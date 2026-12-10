@@ -185,7 +185,7 @@ async function summarize(h, { apiKey, model, profile, maxUSD = Infinity }) {
     const fits = todo.findIndex((_, i) => ai.estimateTriage(model, i + 1) > maxUSD);
     if (fits >= 0) { capped = todo.length - fits; todo = todo.slice(0, fits); }
   }
-  const out = { summarized: 0, unanswered: 0, readFailures: 0, unreadProblem: false, capped, cost: 0 };
+  const out = { summarized: 0, keys: [], unanswered: 0, readFailures: 0, unreadProblem: false, capped, cost: 0 };
   if (!todo.length) return out;
 
   // Read the threads, one hidden window per account.
@@ -248,6 +248,7 @@ async function summarize(h, { apiKey, model, profile, maxUSD = Infinity }) {
             msgIds: it.msgIds.length ? it.msgIds : (t.result?.msgIds || []), at: new Date().toISOString(),
           };
           out.summarized++;
+          out.keys.push(it.key);
         }
         answered += batch.length;
         store.saveTriage();

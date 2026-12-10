@@ -710,18 +710,9 @@ function fillTriageControls() {
   $('#tri-cap').value = String(tr.capUSD);
   $('#tri-full').checked = tr.fullText !== false;
   $('#tri-archive').checked = tr.archiveOnDone;
-  const hour = $('#daily-hour');
-  if (!hour.options.length) {
-    for (let h = 0; h < 24; h++) {
-      const o = document.createElement('option');
-      o.value = h;
-      o.textContent = new Date(2000, 0, 1, h).toLocaleTimeString([], { hour: 'numeric' });
-      hour.appendChild(o);
-    }
-  }
-  hour.value = String(agent.daily.hour);
-  $('#daily-on').checked = !!agent.daily.enabled;
-  $('#daily-max').value = String(agent.daily.maxUSD);
+  $('#watch-on').checked = !!agent.watch.enabled;
+  $('#watch-min').value = String(agent.watch.minutes);
+  $('#watch-max').value = String(agent.watch.dailyUSD);
   triControlsFilled = true;
 }
 
@@ -774,8 +765,11 @@ function renderTriage() {
       ? 'Checking reads the list of threads in your inboxes and applies your people and filters. It\'s free; Claude is only used when you summarize.'
       : 'Set up your people and filters in Setup first, so the triage knows what to skip.';
   }
-  $('#daily-note').textContent = agent.daily.enabled
-    ? `Runs while Mail Command Center is open, at most once a day.${agent.daily.lastResult ? ` Last run (${agent.daily.lastRun}): ${agent.daily.lastResult}.` : ''}`
+  const w = agent.watch;
+  const today = w.day === new Date().toDateString() ? w.spentToday : 0;
+  $('#watch-note').textContent = w.enabled
+    ? `Runs while Mail Command Center is open. Today: ${money(today)} of ${money(w.dailyUSD)} spent.`
+      + (w.lastRun ? ` Last check ${new Date(w.lastRun).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}${w.lastResult ? `: ${w.lastResult}` : ''}.` : ' First check in a moment.')
     : '';
 
   $('#trouble-row').hidden = !agent.problems;
@@ -1036,15 +1030,16 @@ $('#tri-run').onclick = async () => {
 };
 $('#tri-cancel').onclick = () => window.mcc.agent.cancel();
 $('#tri-cap').oninput = () => renderTriage();
-const saveDaily = async () => {
-  agent = await window.mcc.agent.daily({
-    enabled: $('#daily-on').checked, hour: Number($('#daily-hour').value), maxUSD: Number($('#daily-max').value),
+const saveWatch = async () => {
+  agent = await window.mcc.agent.watch({
+    enabled: $('#watch-on').checked, minutes: Number($('#watch-min').value), dailyUSD: Number($('#watch-max').value),
   });
+  agentJob = agent.job || null;
   render();
 };
-$('#daily-on').onchange = saveDaily;
-$('#daily-hour').onchange = saveDaily;
-$('#daily-max').onchange = saveDaily;
+$('#watch-on').onchange = saveWatch;
+$('#watch-min').onchange = saveWatch;
+$('#watch-max').onchange = saveWatch;
 window.mcc.on('agent:show-triage', () => { agentTab = 'triage'; setViewMode('agent'); });
 
 // ---------- Drafts ----------

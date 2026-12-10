@@ -1,5 +1,5 @@
 // The email agent: sender audit and key people (this file) and triage
-// (triage.js), plus the optional daily run.
+// (triage.js), plus "keep watching" (check, summarize and notify every N minutes).
 //
 // Step 1  Scan: read the last N days of each account's Gmail (free, nothing
 //         leaves the computer): bulk and automated mail for the sender audit,
@@ -68,7 +68,7 @@ function uiState() {
     estimateUSD: ai.estimate(s.model, unreviewed + peopleUnreviewed),
     triage: triage.uiTriage(s.model),
     problems: store.problems().length,
-    daily: { ...DAILY, ...(s.daily || {}) },
+    watch: { ...WATCH, ...(s.watch || {}) },
     job: job ? { kind: job.kind, text: job.text, done: job.done, total: job.total } : null,
   };
 }
@@ -294,7 +294,8 @@ async function review() {
 }
 
 // ---------- Triage ----------
-const DAILY = { enabled: false, hour: 7, maxUSD: 1, lastRun: null, lastResult: null };
+const WATCH = { enabled: false, minutes: 15, dailyUSD: 2, day: null, spentToday: 0, lastRun: null, lastResult: null, lastSuggest: null };
+const WATCH_MINUTES = [5, 10, 15, 30, 60];
 const hooks = () => ({
   accounts: () => ctx.getAccounts().filter((a) => !store.getSettings().excluded.includes(a.id)),
   partitionFor: ctx.partitionFor,
@@ -317,14 +318,14 @@ async function withJob(kind, fn) {
 }
 
 // Summarize what's pending, then look for changes to suggest.
-async function summarizeAndSuggest(maxUSD) {
+async function summarizeAndSuggest(maxUSD, { suggest = true } = {}) {
   const s = store.getSettings();
   const apiKey = store.apiKey();
   if (!apiKey) return { error: 'Add your Anthropic API key in Setup first.' };
   const opts = { apiKey, model: s.model, profile: profileText() };
   const h = hooks();
   const out = await triage.summarize(h, { ...opts, maxUSD });
-  if (!out.error && !h.cancelled()) {
+  if (suggest && !out.error && !h.cancelled()) {
     try { Object.assign(out, { proposed: (await triage.suggest(h, opts)).proposed }); } catch (err) {
       out.error = err instanceof ai.AIError ? err.message : `Suggestions failed: ${err.message || err}`;
     }
@@ -337,28 +338,64 @@ async function summarizeAndSuggest(maxUSD) {
   return { ...out, warning: [out.error, ...notes].filter(Boolean).join(' ') || null };
 }
 
-async function dailyTick() {
+// ---------- Keep watching ----------
+// While the app is open: every N minutes check the inboxes (free), summarize
+// what's new or changed within a daily spending limit, and notify when
+// something lands in Needs you. Suggested changes are refreshed at most once
+// a day. Nothing runs while another agent job is going.
+async function watchTick() {
   const s = store.getSettings();
-  const d = { ...DAILY, ...(s.daily || {}) };
-  const now = new Date();
-  if (!d.enabled || job || !store.apiKey() || d.lastRun === now.toDateString() || now.getHours() < d.hour) return;
-  s.daily = { ...d, lastRun: now.toDateString() };
+  const w = { ...WATCH, ...(s.watch || {}) };
+  if (!w.enabled || job || !store.apiKey()) return;
+  if (w.lastRun && Date.now() - new Date(w.lastRun).getTime() < w.minutes * 60_000 - 30_000) return;
+  const today = new Date().toDateString();
+  if (w.day !== today) Object.assign(w, { day: today, spentToday: 0, capNotified: false });
+  w.lastRun = new Date().toISOString();
+  s.watch = w;
   store.saveSettings();
   const t = store.getTriage();
-  let res = await withJob('check', () => triage.check(hooks(), { days: t.days || 1, unreadOnly: t.unreadOnly !== false, fullText: t.fullText !== false }));
-  if (!res.error) res = await withJob('summarize', () => summarizeAndSuggest(d.maxUSD));
+  const checked = await withJob('check', () => triage.check(hooks(), { days: t.days ?? 7, unreadOnly: t.unreadOnly !== false, fullText: t.fullText !== false }));
+  if (checked.error || checked.warning) return finishWatch(w, `Check didn't run: ${checked.error || checked.warning}`);
+  const waiting = triage.pending().length;
+  const left = w.dailyUSD - w.spentToday;
+  if (!waiting) return finishWatch(w, 'nothing new');
+  if (left < 0.01) {
+    if (!w.capNotified) {
+      w.capNotified = true;
+      notify('Daily limit reached', `Keep watching spent its $${w.dailyUSD.toFixed(2)} for today. New mail is still checked; summarize it yourself or wait until tomorrow.`);
+    }
+    return finishWatch(w, `${waiting} new, not summarized: today's $${w.dailyUSD.toFixed(2)} limit is reached`);
+  }
+  const before = s.spentUSD || 0;
+  const suggestNow = !w.lastSuggest || Date.now() - new Date(w.lastSuggest).getTime() > 20 * 3600_000;
+  const res = await withJob('summarize', () => summarizeAndSuggest(left, { suggest: suggestNow }));
+  w.spentToday += Math.max(0, (store.getSettings().spentUSD || 0) - before);
+  if (suggestNow && !res.error) w.lastSuggest = new Date().toISOString();
+  // Notify about threads this run put in Needs you.
   const ui = triage.uiTriage(s.model);
-  const needs = ui.threads.filter((x) => x.bucket === 'needs_you' && !x.done).length;
-  const body = res.error ? `Daily triage stopped: ${res.error}`
-    : `${needs} need${needs === 1 ? 's' : ''} you${ui.proposals.length ? ` · ${ui.proposals.length} suggested change${ui.proposals.length === 1 ? '' : 's'}` : ''}`;
-  s.daily = { ...s.daily, lastResult: body };
+  const fresh = ui.threads.filter((x) => (res.keys || []).includes(x.key) && x.bucket === 'needs_you' && !x.done && !x.movedByYou);
+  if (fresh.length === 1) {
+    const x = fresh[0];
+    notify(`Needs you: ${x.fromName || x.from}`, `${x.subject || '(no subject)'}${x.result?.action ? ` → ${x.result.action}` : ''}`);
+  } else if (fresh.length > 1) {
+    notify(`${fresh.length} new emails need you`, fresh.slice(0, 3).map((x) => `${x.fromName || x.from}: ${x.subject || '(no subject)'}`).join('\n'));
+  }
+  return finishWatch(w, res.error ? `stopped: ${res.error}`
+    : `${res.summarized || 0} summarized, ${fresh.length} need${fresh.length === 1 ? 's' : ''} you${res.capped ? `, ${res.capped} waiting (daily limit)` : ''}`);
+}
+
+function finishWatch(w, result) {
+  const s = store.getSettings();
+  s.watch = { ...w, lastResult: result };
   store.saveSettings();
   ctx.send('agent:update', uiState());
-  if (Notification.isSupported()) {
-    const n = new Notification({ title: 'Mail Command Center: daily triage', body });
-    n.on('click', () => { ctx.showWindow?.(); ctx.send('agent:show-triage'); });
-    n.show();
-  }
+}
+
+function notify(title, body) {
+  if (!Notification.isSupported()) return;
+  const n = new Notification({ title, body });
+  n.on('click', () => { ctx.showWindow?.(); ctx.send('agent:show-triage'); });
+  n.show();
 }
 
 // ---------- IPC ----------
@@ -430,18 +467,21 @@ function init(c) {
     return uiState();
   });
   ipcMain.on('agent:open-thread', (_e, { account, thread }) => ctx.openThread?.(String(account), String(thread)));
-  ipcMain.handle('agent:daily', (_e, { enabled, hour, maxUSD }) => {
+  ipcMain.handle('agent:watch', (_e, { enabled, minutes, dailyUSD }) => {
     const s = store.getSettings();
-    const d = { ...DAILY, ...(s.daily || {}) };
-    if (typeof enabled === 'boolean') d.enabled = enabled;
-    if (Number.isInteger(hour) && hour >= 0 && hour <= 23) d.hour = hour;
-    if (Number.isFinite(maxUSD) && maxUSD > 0 && maxUSD <= 50) d.maxUSD = maxUSD;
-    s.daily = d;
+    const w = { ...WATCH, ...(s.watch || {}) };
+    const turnedOn = enabled === true && !w.enabled;
+    if (typeof enabled === 'boolean') w.enabled = enabled;
+    if (WATCH_MINUTES.includes(minutes)) w.minutes = minutes;
+    if (Number.isFinite(dailyUSD) && dailyUSD > 0 && dailyUSD <= 50) w.dailyUSD = dailyUSD;
+    if (turnedOn) w.lastRun = null; // first check right away
+    s.watch = w;
     store.saveSettings();
+    if (turnedOn) setTimeout(watchTick, 2000);
     return uiState();
   });
-  setTimeout(dailyTick, 60_000);
-  setInterval(dailyTick, 5 * 60_000);
+  setTimeout(watchTick, 60_000);
+  setInterval(watchTick, 60_000);
   // The UI holds your edits as a draft and sends them only when you tick the
   // row's checkbox, together with approved:true, so nothing moves while you edit.
   ipcMain.handle('agent:rule', (_e, { key, verdict, importantWhen, approved }) => {

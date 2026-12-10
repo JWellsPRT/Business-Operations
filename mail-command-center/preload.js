@@ -34,7 +34,7 @@ contextBridge.exposeInMainWorld('mcc', {
     clearTroubleshooting: () => ipcRenderer.invoke('agent:clear-troubleshooting'),
     proposal: (id, accept) => ipcRenderer.invoke('agent:proposal', { id, accept }),
     openThread: (account, thread) => ipcRenderer.send('agent:open-thread', { account, thread }),
-    daily: (d) => ipcRenderer.invoke('agent:daily', d),
+    watch: (w) => ipcRenderer.invoke('agent:watch', w),
   },
   installUpdate: () => ipcRenderer.send('update:install'),
   openUpdatePage: () => ipcRenderer.send('update:open'),

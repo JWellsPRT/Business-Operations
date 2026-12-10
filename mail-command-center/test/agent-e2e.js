@@ -62,6 +62,8 @@ MAIL.a['in:inbox'] = [
 MAIL.a['in:sent to:(customer@buyer.com)'] = [tRow('aaaa09', 'customer@buyer.com', 'Pat Buyer', 'RE: Order arrived damaged', 'Replacement top shipped today, tracking 1Z999', false)];
 const ownThread = (subject, body) => ({ subject, messages: [{ id: `m-${subject.length}-${body.length}`, email: 'a@example.com', name: 'me', body }] });
 const THREADS = {
+  aaaa04: { subject: 'Sale 99: 40% off', messages: [{ id: 'm40', email: 'news@brand.com', name: 'Brand Co', body: 'Shop the collection now.' }] },
+  aaaa0b: { subject: 'Second order missing', messages: [{ id: 'm41', email: 'customer@buyer.com', name: 'Pat Buyer', body: 'My second order #4420 never arrived. Can you check?' }] },
   aaaa06: ownThread('SSB: no site changes in the last 24 hours', 'The site monitor reported no changes.'),
   aaaa07: ownThread('SSB check: no site changes (catalog)', 'No shopper-facing problems.'),
   aaaa08: ownThread('SSB: no site changes in 24 hours', 'No theme changes.'),
@@ -151,7 +153,7 @@ const server = http.createServer((req, res) => {
     const people = [...prompt.matchAll(/<person id="(p\d+)">\naddress: (\S+)/g)].map(([, id, addr]) => ({ id, ...tierFor(addr) }));
     const threads = [...prompt.matchAll(/<thread id="(t\d+)">[\s\S]*?subject: (.*)/g)].map(([, id, subject]) => ({
       id, summary: `Summary of ${subject}`, action: subject.includes('damaged') ? 'Send Pat a replacement top' : '', why: 'test',
-      bucket: /no site changes/.test(subject) ? 'low' : /damaged|Haas|Payout/.test(subject) ? 'needs_you' : 'fyi',
+      bucket: /no site changes/.test(subject) ? 'low' : /damaged|Haas|Payout|missing/.test(subject) ? 'needs_you' : 'fyi',
       evidence: subject.includes('damaged') ? 'arrived with a cracked top' : subject.includes('Haas') ? 'this sentence is not in the email' : '',
       urgency: subject.includes('damaged') ? 'today' : 'none', confidence: 'high',
     }));
@@ -370,8 +372,17 @@ app.whenReady().then(async () => {
   await ui(`document.querySelector('.tri-skipped').open = true; const m = document.querySelector('[data-key="a:aaaa04"] .t-move'); m.value = 'needs_you'; m.dispatchEvent(new Event('change'))`); await sleep(500);
   check('moved skipped thread is labelled and queued', /Your filters skipped this/.test(await ui(`document.querySelector('[data-key="a:aaaa04"] .twhy').textContent`))
     && (await ui('window.mcc.agent.get()')).triage.pending === 1);
-  await ui(`document.querySelector('#daily-on').checked = true; document.querySelector('#daily-on').dispatchEvent(new Event('change'))`); await sleep(300);
-  check('daily run can be switched on', (await ui('window.mcc.agent.get()')).daily.enabled === true);
+  // Keep watching: new mail arrives, gets checked and summarized on its own
+  MAIL.a['in:inbox'].unshift(tRow('aaaa0b', 'customer@buyer.com', 'Pat Buyer', 'Second order missing', 'My second order never arrived', true));
+  const beforeW = requests.length;
+  await ui(`document.querySelector('#watch-on').checked = true; document.querySelector('#watch-on').dispatchEvent(new Event('change'))`); await sleep(3500); await waitIdle(); await sleep(1500); await waitIdle();
+  const aw = await ui('window.mcc.agent.get()');
+  const newT = aw.triage.threads.find((t) => t.thread === 'aaaa0b');
+  const wReqs = requests.slice(beforeW).filter((r) => r.body.messages[0].content.includes('<thread'));
+  check('keep watching checks and summarizes new mail by itself', aw.watch.enabled && aw.watch.minutes === 15 && aw.watch.dailyUSD === 2
+    && newT?.bucket === 'needs_you' && wReqs.length === 1 && !wReqs[0].body.messages[0].content.includes('cracked top'), JSON.stringify(aw.watch));
+  check('watch tracks today\'s spend and reports', aw.watch.spentToday > 0 && /1 needs you/.test(aw.watch.lastResult) && /Today: \$/.test(await ui(`document.querySelector('#watch-note').textContent`)), JSON.stringify(aw.watch) + (await ui(`document.querySelector('#watch-note').textContent`)));
+  await ui(`document.querySelector('#watch-on').checked = false; document.querySelector('#watch-on').dispatchEvent(new Event('change'))`); await sleep(300);
   check('no error popups', (await ui('window.__alerts.length')) === 0, JSON.stringify(await ui('window.__alerts')));
 
   // A Gmail step that fails leaves troubleshooting info (no email content)
