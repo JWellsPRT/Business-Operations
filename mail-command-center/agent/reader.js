@@ -57,6 +57,10 @@ const LIST_PROBE = `(() => {
 
 class ReadError extends Error {}
 
+// loadURL can wait forever on a page that never finishes loading; we poll the
+// page ourselves anyway, so never wait on it for more than 15 seconds.
+const load = (w, url) => Promise.race([w.loadURL(url).catch(() => {}), sleep(15_000)]);
+
 // One hidden window per account, reused for every search on that account.
 function openReader(partition) {
   const w = new BrowserWindow({
@@ -73,8 +77,8 @@ async function readPage(w, query, page) {
   // Gmail changes searches without reloading the page, so for a moment the
   // old results are still on screen. Starting from a blank page each time
   // guarantees the rows we read belong to this search.
-  await w.loadURL('about:blank').catch(() => {});
-  await w.loadURL(GMAIL + hash).catch(() => { /* Gmail keeps loading after the main document; polled below */ });
+  await load(w, 'about:blank');
+  await load(w, GMAIL + hash); // Gmail keeps loading after the main document; polled below
   const until = Date.now() + LOAD_TIMEOUT;
   let last = { state: 'loading' };
   while (Date.now() < until) {
@@ -169,6 +173,12 @@ const PRESS_BUTTON = (labels) => `(() => {
   return true;
 })()`;
 
+const HAS_BUTTON = (labels) => `(() => {
+  const shown = (el) => el && el.getClientRects().length > 0;
+  const sel = ${JSON.stringify(labels)}.map((l) => '[aria-label="' + l + '"], [data-tooltip="' + l + '"]').join(', ');
+  return [...document.querySelectorAll(sel)].some(shown);
+})()`;
+
 async function pressButton(w, labels, tries = 10) {
   for (let i = 0; i < tries; i++) {
     if (await w.webContents.executeJavaScript(PRESS_BUTTON(labels), true).catch(() => false)) {
@@ -185,7 +195,7 @@ async function readThread(w, id, { subject = '', wasUnread = false, timeout = 20
   const onGmail = (() => { try { return new URL(w.webContents.getURL()).hostname === 'mail.google.com'; } catch { return false; } })();
   // Inside Gmail, changing the hash opens the thread without reloading the app.
   if (onGmail) await w.webContents.executeJavaScript(`location.hash = ${JSON.stringify(`#all/${id}`)}; 1`).catch(() => {});
-  else await w.loadURL(`${GMAIL}#all/${id}`).catch(() => {});
+  else await load(w, `${GMAIL}#all/${id}`);
   const until = Date.now() + timeout;
   let res = null;
   while (Date.now() < until) {
@@ -211,13 +221,20 @@ async function readThread(w, id, { subject = '', wasUnread = false, timeout = 20
 // Done: opening the thread marks it read; then Gmail's own Archive button.
 async function archiveThread(w, id, { subject = '' } = {}) {
   await readThread(w, id, { subject });
-  if (!(await pressButton(w, ['Archive']))) throw new ReadError("couldn't find Gmail's Archive button");
+  if (await pressButton(w, ['Archive'])) return;
+  // Already archived (e.g. you did it in Gmail): Gmail offers Move to Inbox instead.
+  if (await w.webContents.executeJavaScript(HAS_BUTTON(['Move to Inbox', 'Move to inbox']), true).catch(() => false)) return;
+  throw new ReadError("couldn't find Gmail's Archive button");
 }
 
 // Not done: Gmail's "Move to Inbox", and unread again if it was unread.
 async function unarchiveThread(w, id, { subject = '', markUnread = false } = {}) {
   await readThread(w, id, { subject });
-  if (!(await pressButton(w, ['Move to Inbox', 'Move to inbox']))) throw new ReadError("couldn't find Gmail's Move to Inbox button");
+  const moved = await pressButton(w, ['Move to Inbox', 'Move to inbox']);
+  // Already back in the inbox: Gmail offers Archive instead.
+  if (!moved && !(await w.webContents.executeJavaScript(HAS_BUTTON(['Archive']), true).catch(() => false))) {
+    throw new ReadError("couldn't find Gmail's Move to Inbox button");
+  }
   if (markUnread && !(await pressButton(w, ['Mark as unread']))) throw new ReadError("moved back to the inbox, but couldn't mark it unread");
 }
 

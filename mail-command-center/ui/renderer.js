@@ -598,7 +598,7 @@ function renderAgentAccounts(list) {
     btn.onclick = async () => {
       if (agentJob) return;
       if (excluded.has(a.id)) excluded.delete(a.id); else excluded.add(a.id);
-      agent = await window.mcc.agent.settings({ excluded: [...excluded] });
+      agent = await window.mcc.agent.settings({ excluded: [...excluded] }); agentJob = agent.job || null;
       render();
     };
     list.appendChild(li);
@@ -750,6 +750,11 @@ function renderTriage() {
   }
   const sum = $('#tri-summary');
   sum.innerHTML = '';
+  if (busy && !mine) {
+    const d = document.createElement('div');
+    d.textContent = `Working: ${agentJob.text || JOB_TEXT[agentJob.kind] || '…'}`;
+    sum.appendChild(d);
+  }
   if (tr.checkedAt && !mine) {
     const n = (b) => tr.threads.filter((t) => t.bucket === b && !t.done).length;
     const d = document.createElement('div');
@@ -864,6 +869,7 @@ function triItem(t) {
   done.textContent = doingKey === t.key ? (t.done ? 'Putting back…' : 'Archiving…') : t.done ? 'Not done' : 'Done';
   done.title = agent.triage.archiveOnDone ? (t.done ? 'Show it again here and move it back to the Gmail inbox' : 'Mark read and archive in Gmail') : '';
   done.disabled = !!agentJob;
+  if (agentJob && doingKey !== t.key) done.title = `Waiting for the current job: ${JOB_TEXT[agentJob.kind] || 'working…'}`;
   done.onclick = () => setDone(t, !t.done);
   const mv = el.querySelector('.t-move');
   for (const [b, label] of Object.entries(MOVE_TO)) {
@@ -871,7 +877,7 @@ function triItem(t) {
     const o = document.createElement('option'); o.value = b; o.textContent = label;
     mv.appendChild(o);
   }
-  mv.onchange = async () => { if (!mv.value) return; agent = await window.mcc.agent.triageMove(t.key, mv.value); render(); };
+  mv.onchange = async () => { if (!mv.value) return; agent = await window.mcc.agent.triageMove(t.key, mv.value); agentJob = agent.job || null; render(); };
   wireAsk(el, t);
   return el;
 }
@@ -882,12 +888,12 @@ async function setDone(t, done) {
   doingKey = t.key;
   agentJob = { kind: 'done', text: '', done: 0, total: 1 };
   render();
-  agent = await window.mcc.agent.triageDone(t.key, done);
+  agent = await window.mcc.agent.triageDone(t.key, done); agentJob = agent.job || null;
   doingKey = null;
   if (agent.warning) alert(agent.warning);
   render();
 }
-$('#tri-archive').onchange = async () => { agent = await window.mcc.agent.archiveOnDone($('#tri-archive').checked); render(); };
+$('#tri-archive').onchange = async () => { agent = await window.mcc.agent.archiveOnDone($('#tri-archive').checked); agentJob = agent.job || null; render(); };
 
 // ---------- Ask Claude about one email ----------
 const QUICK_ASKS = [
@@ -912,7 +918,7 @@ function wireAsk(el, t) {
     askOpen.add(t.key);
     agentJob = { kind: 'ask', text: 'Starting…', done: 0, total: 1 };
     render();
-    agent = await window.mcc.agent.ask(t.key, question);
+    agent = await window.mcc.agent.ask(t.key, question); agentJob = agent.job || null;
     askingKey = null;
     if (agent.warning) alert(agent.warning);
     render();
@@ -991,8 +997,8 @@ function renderProposals() {
     el.querySelector('.pwhy').textContent = `${p.reason}${p.confidence === 'low' ? ' · low confidence' : ''}`;
     const ul = el.querySelector('ul');
     for (const x of p.examples || []) { const li = document.createElement('li'); li.textContent = x; ul.appendChild(li); }
-    el.querySelector('.p-accept').onclick = async () => { agent = await window.mcc.agent.proposal(p.id, true); render(); };
-    el.querySelector('.p-dismiss').onclick = async () => { agent = await window.mcc.agent.proposal(p.id, false); render(); };
+    el.querySelector('.p-accept').onclick = async () => { agent = await window.mcc.agent.proposal(p.id, true); agentJob = agent.job || null; render(); };
+    el.querySelector('.p-dismiss').onclick = async () => { agent = await window.mcc.agent.proposal(p.id, false); agentJob = agent.job || null; render(); };
     box.appendChild(el);
   }
 }
@@ -1004,14 +1010,14 @@ const triOptions = () => ({ days: Number($('#tri-days').value), unreadOnly: $('#
 $('#tri-check').onclick = async () => {
   agentJob = { kind: 'check', text: 'Starting…', done: 0, total: 1 };
   render();
-  agent = await window.mcc.agent.triageCheck(triOptions());
+  agent = await window.mcc.agent.triageCheck(triOptions()); agentJob = agent.job || null;
   if (agent.warning) alert(agent.warning);
   render();
 };
 $('#tri-run').onclick = async () => {
   agentJob = { kind: 'summarize', text: 'Starting…', done: 0, total: 1 };
   render();
-  agent = await window.mcc.agent.triageRun(Number($('#tri-cap').value));
+  agent = await window.mcc.agent.triageRun(Number($('#tri-cap').value)); agentJob = agent.job || null;
   if (agent.warning) alert(agent.warning);
   render();
 };
@@ -1165,7 +1171,7 @@ function personRow(p) {
     const draft = personDrafts.get(p.email);
     if (draft && !ok.checked) return;
     personDrafts.delete(p.email);
-    agent = await window.mcc.agent.person({ email: p.email, ...(draft || {}), confirmed: draft ? true : ok.checked });
+    agent = await window.mcc.agent.person({ email: p.email, ...(draft || {}), confirmed: draft ? true : ok.checked }); agentJob = agent.job || null;
     render();
   };
   showDraftState(row, personDrafts.has(p.email), undo);
@@ -1180,11 +1186,11 @@ function personRow(p) {
 }
 
 $('#people-search').oninput = (e) => { peopleQuery = e.target.value; peopleLimit = 150; renderPeople(); };
-$('#people-confirm').onclick = async () => { agent = await window.mcc.agent.confirmPeople(); render(); };
+$('#people-confirm').onclick = async () => { agent = await window.mcc.agent.confirmPeople(); agentJob = agent.job || null; render(); };
 $('#person-add').onclick = async () => {
   const email = $('#person-add-email').value.trim();
   if (!email) return;
-  agent = await window.mcc.agent.person({ email, add: true, tier: $('#person-add-tier').value, role: $('#person-add-role').value });
+  agent = await window.mcc.agent.person({ email, add: true, tier: $('#person-add-tier').value, role: $('#person-add-role').value }); agentJob = agent.job || null;
   if (agent.warning) { alert(agent.warning); return; }
   $('#person-add-email').value = '';
   $('#person-add-role').value = '';
@@ -1307,7 +1313,7 @@ function ruleRow(x) {
     const change = { key: x.key, approved: draft ? true : ok.checked };
     if (draft?.verdict) change.verdict = draft.verdict;
     if (draft?.importantWhen !== undefined) change.importantWhen = draft.importantWhen.split(',');
-    agent = await window.mcc.agent.rule(change);
+    agent = await window.mcc.agent.rule(change); agentJob = agent.job || null;
     render();
   };
   showDraftState(row, ruleDrafts.has(x.key), undo);
@@ -1333,29 +1339,29 @@ $('#ai-save').onclick = async () => {
 $('#audit-scan').onclick = async () => {
   agentJob = { kind: 'scan', text: 'Starting…', done: 0, total: 1 };
   render();
-  agent = await window.mcc.agent.scan(Number($('#audit-days').value));
+  agent = await window.mcc.agent.scan(Number($('#audit-days').value)); agentJob = agent.job || null;
   if (agent.warning) alert(agent.warning);
   render();
 };
 $('#audit-review').onclick = async () => {
   agentJob = { kind: 'review', text: 'Starting…', done: 0, total: 1 };
   render();
-  agent = await window.mcc.agent.review();
+  agent = await window.mcc.agent.review(); agentJob = agent.job || null;
   if (agent.warning) alert(agent.warning);
   rulesTab = 'review';
   render();
 };
 $('#audit-cancel').onclick = () => window.mcc.agent.cancel();
-$('#rules-approve').onclick = async () => { agent = await window.mcc.agent.approveConfident(); render(); };
+$('#rules-approve').onclick = async () => { agent = await window.mcc.agent.approveConfident(); agentJob = agent.job || null; render(); };
 $('#rules-search').oninput = (e) => { rulesQuery = e.target.value; rulesLimit = 150; renderRules(); };
 window.mcc.on('agent:progress', (p) => { agentJob = p; if (viewMode === 'agent') render(); });
-window.mcc.on('agent:update', (a) => { agent = a; if (viewMode === 'agent') render(); });
+window.mcc.on('agent:update', (a) => { agent = a; agentJob = a.job || null; if (viewMode === 'agent') render(); });
 
 // ---------- Boot ----------
 (async () => {
   state = await window.mcc.getState();
   Object.assign(live, state.live || {});
-  agent = await window.mcc.agent.get();
+  agent = await window.mcc.agent.get(); agentJob = agent.job || null;
   fillAgentSettings();
   calData = await window.mcc.getCalendars();
   render();
