@@ -205,11 +205,12 @@ async function summarize(h, { apiKey, model, profile, maxUSD = Infinity }) {
         if (w && !(t.unread && out.unreadProblem)) {
           try {
             const r = await reader.readThread(w, t.thread, { subject: t.subject, wasUnread: t.unread });
-            if (t.unread && !r.restored) out.unreadProblem = true;
+            if (t.unread && !r.restored) { out.unreadProblem = true; store.logProblem('mark unread after reading', "couldn't find Gmail's Mark as unread button", r.diagnostics); }
             messages = r.messages;
           } catch (err) {
             if (/not signed in/.test(err.message)) break;
             out.readFailures++;
+            store.logProblem('read thread', err.message, err.diagnostics);
           }
         }
         const item = buildItem(t, messages, sd.people || {});
@@ -466,7 +467,8 @@ async function markDone(h, key, done) {
       t.archived = { wasUnread: !!t.unread, at: new Date().toISOString() };
       t.unread = false;
     } catch (err) {
-      warning = `Marked done here, but it couldn't be archived in Gmail (${err.message}).`;
+      store.logProblem('archive', err.message, err.diagnostics);
+      warning = `Marked done here, but it couldn't be archived in Gmail (${err.message}). Use "Copy troubleshooting info" in the Triage tab to send the details.`;
     } finally {
       if (!w.isDestroyed()) w.destroy();
     }
@@ -478,7 +480,8 @@ async function markDone(h, key, done) {
       t.unread = t.archived.wasUnread;
       t.archived = null;
     } catch (err) {
-      warning = `Back on the list here, but it couldn't be moved back to the inbox in Gmail (${err.message}).`;
+      store.logProblem('move to inbox', err.message, err.diagnostics);
+      warning = `Back on the list here, but it couldn't be moved back to the inbox in Gmail (${err.message}). Use "Copy troubleshooting info" in the Triage tab to send the details.`;
     } finally {
       if (!w.isDestroyed()) w.destroy();
     }
@@ -509,12 +512,19 @@ async function ask(h, key, question, { apiKey, model, profile }) {
   h.progress({ text: `Reading "${t.subject || '(no subject)'}"…`, done: 0, total: 3 });
   const w = reader.openReader(h.partitionFor(t.account));
   let thread = null;
+  let warning = null;
   const related = [];
   try {
     try {
       const r = await reader.readThread(w, t.thread, { subject: t.subject, wasUnread: t.unread });
       thread = r.messages;
-    } catch { /* fall back to the preview line */ }
+      if (t.unread && !r.restored) {
+        store.logProblem('mark unread after reading', "couldn't find Gmail's Mark as unread button", r.diagnostics);
+        warning = 'Claude answered, but this email may now be marked as read in Gmail (couldn\'t find the "Mark as unread" button). Use "Copy troubleshooting info" in the Triage tab to send the details.';
+      }
+    } catch (err) {
+      store.logProblem('read thread (ask)', err.message, err.diagnostics);
+    }
     h.progress({ text: 'Looking for related mail…', done: 1, total: 3 });
     const domain = String(t.from).split('@').pop();
     const searches = [
@@ -557,7 +567,7 @@ async function ask(h, key, question, { apiKey, model, profile }) {
   };
   t.asks = [...(t.asks || []), entry].slice(-3);
   store.saveTriage();
-  return entry;
+  return { entry, warning };
 }
 
 // ---------- What the UI sees ----------

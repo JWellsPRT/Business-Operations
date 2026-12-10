@@ -88,7 +88,7 @@ function draw() {
   if (t) {
     const th = THREADS[t[1]];
     if (!th) return;
-    document.getElementById('app').innerHTML = '<div role="button" aria-label="Mark as unread" id="unread">Mark as unread</div>' + (ARCHIVED.includes(t[1]) ? '<div role="button" aria-label="Move to Inbox" id="inbox">Move to Inbox</div>' : '<div role="button" data-tooltip="Archive" id="archive">Archive</div>') + '<div role="main"><h2 class="hP" data-legacy-thread-id="' + t[1] + '">' + esc(th.subject) + '</h2>' +
+    document.getElementById('app').innerHTML = '<div role="button" aria-label="Mark as unread" id="unread">Mark as unread</div>' + (ARCHIVED.includes(t[1]) ? '<div role="button" aria-label="Move to Inbox" id="inbox">Move to Inbox</div>' : '<div role="button" data-tooltip="Archive (e)" id="archive">Archive</div>') + '<div role="main"><h2 class="hP" data-legacy-thread-id="' + t[1] + '">' + esc(th.subject) + '</h2>' +
       th.messages.map((m) => '<div class="adn" data-legacy-message-id="' + m.id + '"><span class="gD" email="' + esc(m.email) + '" name="' + esc(m.name) + '">' + esc(m.name) + '</span><span class="g3" title="Tue, Dec 9, 2026, 3:14 PM">3:14 PM</span><div class="a3s" style="white-space:pre-wrap">' + esc(m.body) + '</div></div>').join('') + '</div>';
     document.getElementById('unread').addEventListener('mousedown', () => fetch('https://mail.google.com/__unread/' + t[1]));
     document.getElementById('archive')?.addEventListener('mousedown', () => fetch('https://mail.google.com/__act/archive/' + t[1]));
@@ -371,6 +371,13 @@ app.whenReady().then(async () => {
   await ui(`document.querySelector('#daily-on').checked = true; document.querySelector('#daily-on').dispatchEvent(new Event('change'))`); await sleep(300);
   check('daily run can be switched on', (await ui('window.mcc.agent.get()')).daily.enabled === true);
   check('no error popups', (await ui('window.__alerts.length')) === 0, JSON.stringify(await ui('window.__alerts')));
+
+  // A Gmail step that fails leaves troubleshooting info (no email content)
+  await ui(`document.querySelector('.tri-skipped').open = true; document.querySelector('[data-key="a:aaaa05"] .t-done').click()`); await sleep(500); await waitIdle(60);
+  const info = JSON.parse(await ui('window.mcc.agent.troubleshooting()'));
+  check('failed Gmail step is reported and logged', /couldn't be archived/.test((await ui('window.__alerts')).join(' ')) && (await ui('window.mcc.agent.get()')).problems === 1
+    && info.problems[0].step === 'archive' && Array.isArray(info.problems[0].diagnostics?.buttons) && !JSON.stringify(info).includes('Water Usage'), JSON.stringify(info).slice(0, 400));
+  check('troubleshooting button shows', !(await ui(`document.querySelector('#trouble-row').hidden`)));
 
   const shot = process.env.MCC_SHOT;
   if (shot) {

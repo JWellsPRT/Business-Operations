@@ -67,6 +67,7 @@ function uiState() {
     peopleUnreviewed,
     estimateUSD: ai.estimate(s.model, unreviewed + peopleUnreviewed),
     triage: triage.uiTriage(s.model),
+    problems: store.problems().length,
     daily: { ...DAILY, ...(s.daily || {}) },
     job: job ? { kind: job.kind, text: job.text, done: job.done, total: job.total } : null,
   };
@@ -405,7 +406,8 @@ function init(c) {
     const apiKey = store.apiKey();
     if (!apiKey) return { ...uiState(), warning: 'Add your Anthropic API key in Setup first.' };
     const out = await withJob('ask', async () => {
-      await triage.ask(hooks(), String(key), String(question || ''), { apiKey, model: s.model, profile: profileText() });
+      const { warning } = await triage.ask(hooks(), String(key), String(question || ''), { apiKey, model: s.model, profile: profileText() });
+      return { warning };
     });
     return { ...uiState(), warning: out.error || out.warning || null };
   });
@@ -414,6 +416,14 @@ function init(c) {
     const out = await withJob('done', () => triage.markDone(hooks(), String(key), !!done));
     return { ...uiState(), warning: out.error || out.warning || null };
   });
+  // Troubleshooting info for the developer: versions, settings that matter, and
+  // what Gmail showed when steps failed. No email content, no API key.
+  ipcMain.handle('agent:troubleshooting', () => JSON.stringify({
+    app: require('electron').app.getVersion(), electron: process.versions.electron, platform: process.platform,
+    readFullEmails: store.getTriage().fullText !== false, archiveOnDone: store.getTriage().archiveOnDone !== false,
+    problems: store.problems(),
+  }, null, 1));
+  ipcMain.handle('agent:clear-troubleshooting', () => { store.clearProblems(); return uiState(); });
   ipcMain.handle('agent:archive-on-done', (_e, on) => { triage.setArchiveOnDone(!!on); return uiState(); });
   ipcMain.handle('agent:proposal', (_e, { id, accept }) => {
     if (accept) triage.acceptProposal(String(id)); else triage.dismissProposal(String(id));

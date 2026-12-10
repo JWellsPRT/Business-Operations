@@ -778,6 +778,9 @@ function renderTriage() {
     ? `Runs while Mail Command Center is open, at most once a day.${agent.daily.lastResult ? ` Last run (${agent.daily.lastRun}): ${agent.daily.lastResult}.` : ''}`
     : '';
 
+  $('#trouble-row').hidden = !agent.problems;
+  $('#trouble-text').textContent = `${agent.problems} Gmail step${agent.problems === 1 ? '' : 's'} didn't work. Copy the details (button names and page layout only, no email content) and send them to the developer.`;
+
   renderProposals();
 
   const box = $('#tri-results');
@@ -893,6 +896,12 @@ async function setDone(t, done) {
   if (agent.warning) alert(agent.warning);
   render();
 }
+$('#trouble-copy').onclick = async () => {
+  const text = await window.mcc.agent.troubleshooting();
+  try { await navigator.clipboard.writeText(text); $('#trouble-copy').textContent = 'Copied'; } catch { alert(text); }
+  setTimeout(() => { $('#trouble-copy').textContent = 'Copy troubleshooting info'; }, 2000);
+};
+$('#trouble-clear').onclick = async () => { agent = await window.mcc.agent.clearTroubleshooting(); agentJob = agent.job || null; render(); };
 $('#tri-archive').onchange = async () => { agent = await window.mcc.agent.archiveOnDone($('#tri-archive').checked); agentJob = agent.job || null; render(); };
 
 // ---------- Ask Claude about one email ----------

@@ -43,4 +43,15 @@ let triage = null; // { checkedAt, days, unreadOnly, accounts, threads: {key: {.
 const getTriage = () => (triage ||= readJSON('agent-triage.json', { checkedAt: null, days: 7, unreadOnly: true, fullText: true, accounts: {}, threads: {}, corrections: [] }));
 const saveTriage = () => writeJSON('agent-triage.json', getTriage(), 0o600);
 
-module.exports = { getSettings, saveSettings, setApiKey, apiKey, getSenders, setSenders, saveSenders, getTriage, saveTriage };
+// Troubleshooting log: what Gmail showed when a step failed (button names and
+// page shape only, never email content). Last 40 entries.
+function logProblem(step, message, diagnostics) {
+  let log = readJSON('agent-debug.json', []);
+  log.push({ at: new Date().toISOString(), step, message, diagnostics: diagnostics || null });
+  log = log.slice(-40);
+  writeJSON('agent-debug.json', log, 0o600);
+}
+const problems = () => readJSON('agent-debug.json', []);
+const clearProblems = () => writeJSON('agent-debug.json', [], 0o600);
+
+module.exports = { logProblem, problems, clearProblems, getSettings, saveSettings, setApiKey, apiKey, getSenders, setSenders, saveSenders, getTriage, saveTriage };
