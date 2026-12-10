@@ -986,6 +986,10 @@ const CHANGE_TEXT = {
 function renderProposals() {
   const list = agent.triage.proposals;
   $('#proposals-card').hidden = !list.length;
+  const badge = $('#setup-badge');
+  badge.hidden = !list.length;
+  badge.textContent = list.length;
+  badge.title = `${list.length} suggested change${list.length === 1 ? '' : 's'} waiting for you`;
   const box = $('#proposals-list');
   box.innerHTML = '';
   for (const p of list) {

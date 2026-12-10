@@ -315,6 +315,8 @@ app.whenReady().then(async () => {
   check('needs-you list shows the customer first', (await ui(`document.querySelector('.tri-needs_you .titem').dataset.key`)) === 'a:aaaa01'
     && (await ui(`document.querySelector('.tri-needs_you .titem .tbadge.today') !== null`)));
   check('unverified quote is flagged', (await ui(`document.querySelector('[data-key="a:aaaa02"] .warn') !== null`)));
+  check('suggestions badge on the Setup tab', (await ui(`document.querySelector('#setup-badge').textContent`)) === '2' && !(await ui(`document.querySelector('#setup-badge').hidden`))
+    && (await ui(`document.querySelector('#agent-setup').contains(document.querySelector('#proposals-card'))`)));
   const personProp = t2.proposals.find((p) => p.kind === 'person');
   const subjProp = t2.proposals.find((p) => p.kind === 'subject');
   check('suggestion for a new person', t2.proposals.length === 2 && personProp?.target === 'customer@buyer.com' && personProp.change === 'key', JSON.stringify(t2.proposals.map((p) => [p.kind, p.target])));

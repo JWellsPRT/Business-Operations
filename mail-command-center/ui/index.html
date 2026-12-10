@@ -54,7 +54,7 @@
         </div>
         <div class="tabs agent-tabs" id="agent-tabs">
           <button class="tab" data-tab="triage">Triage</button>
-          <button class="tab" data-tab="setup">Setup</button>
+          <button class="tab" data-tab="setup">Setup<span class="tab-badge" id="setup-badge" hidden></span></button>
         </div>
       </header>
 
@@ -88,16 +88,17 @@
           </div>
         </section>
 
-        <section class="card" id="proposals-card" hidden>
-          <h2>Suggested changes</h2>
-          <p class="muted">Claude's suggestions for your filters and people, based on what came in and what was skipped. Nothing changes until you accept.</p>
-          <div id="proposals-list"></div>
-        </section>
 
         <div id="tri-results"></div>
       </div>
 
       <div id="agent-setup">
+      <section class="card" id="proposals-card" hidden>
+        <h2>Suggested changes</h2>
+        <p class="muted">Claude's suggestions for your filters and people, from your latest triage: what came in and what was skipped. Nothing changes until you accept.</p>
+        <div id="proposals-list"></div>
+      </section>
+
 
       <section class="card" id="ai-setup">
         <h2><span class="step">1</span> Connect Claude</h2>
