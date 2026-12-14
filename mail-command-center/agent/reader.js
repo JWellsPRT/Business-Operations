@@ -112,51 +112,71 @@ async function search(w, query, { maxPages = 6, onPage, isCancelled } = {}) {
 }
 
 // ---------- Opening a thread (triage) ----------
+//
+// Gmail's buttons (Archive, Mark as unread, Move to Inbox) aren't always on
+// screen in the open thread: in some layouts they only exist hidden. So every
+// action is tried twice:
+//   1. the button in the open thread, if Gmail shows it;
+//   2. otherwise from Gmail's list: search for the thread, tick its row, and
+//      press the button Gmail shows for the selection. That one is checked by
+//      searching again, so we never report a change Gmail didn't make.
 
 // Gmail's buttons react to mouse events, not a bare click().
 const PRESS = `const press = (el) => { for (const t of ['mousedown', 'mouseup', 'click']) el.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, view: window })); };
 const shown = (el) => el && el.getClientRects().length > 0;
 const labelOf = (el) => (el.getAttribute('aria-label') || el.getAttribute('data-tooltip') || '').replace(/\\s+/g, ' ').trim();
-const findButton = (labels) => {
+const matchesLabel = (el, labels) => {
   const want = labels.map((l) => l.toLowerCase());
-  const matches = (el) => {
-    const names = [el.getAttribute('aria-label'), el.getAttribute('data-tooltip')].filter(Boolean).map((x) => x.replace(/\\s+/g, ' ').trim().toLowerCase());
-    return names.some((n) => want.some((w) => n === w || n.startsWith(w + ' ') || n.startsWith(w + '(')));
-  };
-  const all = [...document.querySelectorAll('[aria-label], [data-tooltip]')].filter(matches);
-  return all.find(shown) || null;
-};`;
+  const names = [el.getAttribute('aria-label'), el.getAttribute('data-tooltip')].filter(Boolean).map((x) => x.replace(/\\s+/g, ' ').trim().toLowerCase());
+  return names.some((n) => want.some((w) => n === w || n.startsWith(w + ' ') || n.startsWith(w + '(')));
+};
+// Only things that act like buttons, so a label called "Archive" in the
+// sidebar is never pressed by mistake.
+const BUTTONS = '[role="button"], [role="menuitem"], [act], button, li[data-tooltip]';
+const findButton = (labels) => {
+  const all = [...document.querySelectorAll(BUTTONS)].filter((el) => matchesLabel(el, labels) && shown(el));
+  return all.find((el) => el.hasAttribute('act')) || all[0] || null;
+};
+const visibleMain = () => [...document.querySelectorAll('div[role="main"]')].find(shown);`;
 
 // What Gmail showed when something couldn't be found: the names of the
 // buttons on screen and the shape of the page. No email content.
-const DIAGNOSE = `(() => {
+const DIAGNOSE_FOR = (id = '') => `(() => {
   ${PRESS}
-  const main = [...document.querySelectorAll('div[role="main"]')].find(shown);
+  const main = visibleMain();
   const h = main && main.querySelector('h2.hP');
   const buttons = [...new Set([...document.querySelectorAll('[role="button"][aria-label], [role="button"][data-tooltip], div[act][data-tooltip]')]
     .filter(shown).map(labelOf).filter((l) => l && l.length <= 40))].slice(0, 45);
+  const rows = main ? [...main.querySelectorAll('tr.zA')].filter(shown) : [];
   return {
     host: location.hostname, view: location.hash.split('/')[0],
+    visibility: document.visibilityState, width: window.innerWidth,
     main: !!main, subjectHeading: !!h, threadIdOnHeading: !!(h && h.getAttribute('data-legacy-thread-id')),
+    headingIsThisThread: ${JSON.stringify(id)} ? !!(h && h.getAttribute('data-legacy-thread-id') === ${JSON.stringify(id)}) : null,
     messages: main ? main.querySelectorAll('div.adn').length : 0, bodies: main ? main.querySelectorAll('.a3s').length : 0,
-    collapsed: main ? main.querySelectorAll('.kv, .kQ').length : 0, buttons,
-    known: Object.fromEntries(['Archive', 'Mark as unread', 'Move to Inbox'].map((l) => {
+    bodiesWithText: main ? [...main.querySelectorAll('.a3s')].filter((b) => (b.innerText || b.textContent || '').trim()).length : 0,
+    collapsed: main ? main.querySelectorAll('.kv, .kQ').length : 0,
+    listRows: rows.length, rowCheckboxes: rows.filter((r) => r.querySelector('[role="checkbox"]')).length,
+    rowIsHere: ${JSON.stringify(id)} ? rows.some((r) => { const e = r.querySelector('[data-legacy-thread-id]'); return e && e.getAttribute('data-legacy-thread-id') === ${JSON.stringify(id)}; }) : null,
+    buttons,
+    known: Object.fromEntries(['Archive', 'Mark as unread', 'Mark as read', 'Move to Inbox'].map((l) => {
       const all = [...document.querySelectorAll('[aria-label], [data-tooltip]')].filter((el) => labelOf(el).toLowerCase().startsWith(l.toLowerCase()));
-      return [l, { onScreen: all.filter(shown).length, hidden: all.filter((el) => !shown(el)).length, tags: [...new Set(all.map((el) => el.tagName.toLowerCase() + (el.getAttribute('act') ? '[act=' + el.getAttribute('act') + ']' : '')))].slice(0, 4) }];
+      return [l, { onScreen: all.filter(shown).length, hidden: all.filter((el) => !shown(el)).length, tags: [...new Set(all.map((el) => el.tagName.toLowerCase() + (el.getAttribute('role') ? '[role=' + el.getAttribute('role') + ']' : '') + (el.getAttribute('act') ? '[act=' + el.getAttribute('act') + ']' : '')))].slice(0, 6) }];
     })),
   };
 })()`;
+const DIAGNOSE = DIAGNOSE_FOR();
 
 // Runs inside Gmail with the thread open. Returns { state, subject, messages,
 // collapsed }. Messages Gmail shows collapsed are expanded once with "Expand all".
 const THREAD_PROBE = (id, subject) => `(() => {
   ${PRESS}
   if (location.hostname !== 'mail.google.com') return { state: 'signed-out' };
-  const main = [...document.querySelectorAll('div[role="main"]')].find(shown);
+  const main = visibleMain();
   const h = main && main.querySelector('h2.hP');
   if (!h) return { state: 'loading' };
   const tid = h.getAttribute('data-legacy-thread-id');
-  const title = h.textContent.replace(/\s+/g, ' ').trim();
+  const title = h.textContent.replace(/\\s+/g, ' ').trim();
   if (tid ? tid !== ${JSON.stringify(id)} : title !== ${JSON.stringify(subject)}) return { state: 'loading' };
   const collapsed = [...main.querySelectorAll('.kv, .kQ')].filter(shown).length;
   if (collapsed && window.__mccExpanded !== ${JSON.stringify(id)}) {
@@ -181,19 +201,7 @@ const THREAD_PROBE = (id, subject) => `(() => {
   return { state: 'ready', subject: title, messages, collapsed };
 })()`;
 
-const MARK_UNREAD = `(() => {
-  ${PRESS}
-  const b = findButton(['Mark as unread']);
-  if (!b) return false;
-  press(b);
-  return true;
-})()`;
-
-// Opens one thread in the reader window and returns its messages, oldest
-// first. `subject` is only used to recognise the thread if Gmail doesn't tag
-// it with its id. Throws ReadError if it can't be read; the caller falls back
-// to the preview line.
-// Presses one of Gmail's toolbar buttons by its label, e.g. "Archive".
+// Presses one of Gmail's buttons in the open thread by its label, e.g. "Archive".
 const PRESS_BUTTON = (labels) => `(() => {
   ${PRESS}
   const b = findButton(${JSON.stringify(labels)});
@@ -207,13 +215,31 @@ const HAS_BUTTON = (labels) => `(() => {
   return !!findButton(${JSON.stringify(labels)});
 })()`;
 
+// Runs in Gmail's list with the thread's row on the page: ticks the row, then
+// presses the button Gmail shows for the selection (or the row's own hover
+// button). Returns 'pressed', 'no-row', or 'waiting' (call again).
+const ROW_PRESS = (id, labels) => `(() => {
+  ${PRESS}
+  const main = visibleMain();
+  if (!main) return 'waiting';
+  const tr = [...main.querySelectorAll('tr.zA')].filter(shown).find((r) => { const e = r.querySelector('[data-legacy-thread-id]'); return e && e.getAttribute('data-legacy-thread-id') === ${JSON.stringify(id)}; });
+  if (!tr) return 'no-row';
+  const box = tr.querySelector('[role="checkbox"]');
+  if (box && box.getAttribute('aria-checked') !== 'true') { press(box); return 'waiting'; }
+  const b = findButton(${JSON.stringify(labels)});
+  if (b && !tr.contains(b)) { press(b); return 'pressed'; }
+  const own = [...tr.querySelectorAll('[aria-label], [data-tooltip]')].find((el) => matchesLabel(el, ${JSON.stringify(labels)}));
+  if (own) { press(own); return 'pressed'; }
+  return 'waiting';
+})()`;
+
 // Attaches what Gmail showed to an error, for "Copy troubleshooting info".
-async function diagnose(w, err) {
-  err.diagnostics = await w.webContents.executeJavaScript(DIAGNOSE, true).catch(() => null);
+async function diagnose(w, err, id = '') {
+  err.diagnostics = await w.webContents.executeJavaScript(DIAGNOSE_FOR(id), true).catch(() => null);
   return err;
 }
 
-async function pressButton(w, labels, tries = 10) {
+async function pressButton(w, labels, tries = 6) {
   for (let i = 0; i < tries; i++) {
     if (await w.webContents.executeJavaScript(PRESS_BUTTON(labels), true).catch(() => false)) {
       await sleep(800); // let Gmail send the change before the window closes
@@ -224,54 +250,146 @@ async function pressButton(w, labels, tries = 10) {
   return false;
 }
 
-async function readThread(w, id, { subject = '', wasUnread = false, timeout = 20_000 } = {}) {
-  if (!/^[0-9a-f]{6,24}$/i.test(id)) throw new ReadError('unexpected thread id');
+const hasButton = (w, labels) => w.webContents.executeJavaScript(HAS_BUTTON(labels), true).catch(() => false);
+
+// A Gmail search that finds this thread by the words of its subject.
+function subjectQuery(subject) {
+  const words = String(subject || '')
+    .replace(/^\s*((re|fwd?|aw|sv)\s*:\s*)+/i, '')
+    .replace(/[^\p{L}\p{N}\s']/gu, ' ')
+    .split(/\s+/).map((x) => x.replace(/^'+|'+$/g, '').toLowerCase())
+    .filter((x) => x.length > 1 && !['or', 'and', 'around'].includes(x))
+    .slice(0, 8);
+  return words.length ? `subject:(${words.join(' ')})` : '';
+}
+const query = (where, subject) => [where, subjectQuery(subject)].filter(Boolean).join(' ') || 'in:inbox';
+
+// Finds the thread's row in a fresh search (up to 3 pages) and leaves that
+// page open. Returns its row, or null.
+async function findRow(w, q, id) {
+  for (let p = 1; p <= 3; p++) {
+    if (w.isDestroyed()) throw new ReadError('cancelled');
+    const res = await readPage(w, q, p);
+    const row = (res.rows || []).find((r) => r.thread === id);
+    if (row) return row;
+    if ((res.rows || []).length < PAGE_SIZE) return null;
+  }
+  return null;
+}
+
+// Presses `labels` for the thread from Gmail's list. The row must be on the
+// page (findRow first). Returns true once pressed.
+async function rowPress(w, id, labels, tries = 14) {
+  for (let i = 0; i < tries; i++) {
+    const r = await w.webContents.executeJavaScript(ROW_PRESS(id, labels), true).catch(() => 'waiting');
+    if (r === 'pressed') { await sleep(900); return true; }
+    if (r === 'no-row') return false;
+    await sleep(300);
+  }
+  return false;
+}
+
+// Searches again until `ok(row)` holds (row is null when it's gone).
+async function confirm(w, q, id, ok) {
+  for (const wait of [1200, 2500]) {
+    await sleep(wait);
+    if (ok(await findRow(w, q, id))) return true;
+  }
+  return false;
+}
+
+// Mark as unread from Gmail's list. Returns true once Gmail shows it unread.
+async function markUnreadFromList(w, id, subject) {
+  const q = query('', subject);
+  if (!(await findRow(w, q, id))) return false;
+  if (!(await rowPress(w, id, ['Mark as unread']))) return false;
+  return confirm(w, q, id, (row) => !!row && row.unread);
+}
+
+async function openThread(w, id, subject, timeout, reload) {
   const onGmail = (() => { try { return new URL(w.webContents.getURL()).hostname === 'mail.google.com'; } catch { return false; } })();
   // Inside Gmail, changing the hash opens the thread without reloading the app.
-  if (onGmail) await w.webContents.executeJavaScript(`location.hash = ${JSON.stringify(`#all/${id}`)}; 1`).catch(() => {});
-  else await load(w, `${GMAIL}#all/${id}`);
+  if (onGmail && !reload) await w.webContents.executeJavaScript(`location.hash = ${JSON.stringify(`#all/${id}`)}; 1`).catch(() => {});
+  else { await load(w, 'about:blank'); await load(w, `${GMAIL}#all/${id}`); }
   const until = Date.now() + timeout;
-  let res = null;
   while (Date.now() < until) {
     if (w.isDestroyed()) throw new ReadError('cancelled');
     const r = await w.webContents.executeJavaScript(THREAD_PROBE(id, subject), true).catch(() => ({ state: 'loading' }));
     if (r.state === 'signed-out') throw new ReadError('not signed in — open this account in Mail and sign in first');
-    if (r.state === 'ready') { res = r; break; }
+    if (r.state === 'ready') return r;
     await sleep(400);
   }
-  if (!res) throw await diagnose(w, new ReadError("couldn't read the thread (the page may have changed)"));
+  return null;
+}
+
+// Opens one thread in the reader window and returns its messages, oldest
+// first. `subject` is only used to recognise the thread if Gmail doesn't tag
+// it with its id. Throws ReadError if it can't be read; the caller falls back
+// to the preview line. If it was unread, it's put back to unread; `restored`
+// says whether that worked.
+async function readThread(w, id, { subject = '', wasUnread = false, timeout = 20_000 } = {}) {
+  if (!/^[0-9a-f]{6,24}$/i.test(id)) throw new ReadError('unexpected thread id');
+  let res = await openThread(w, id, subject, timeout / 2, false);
+  if (!res) res = await openThread(w, id, subject, timeout, true); // try once more from a fresh page
+  if (!res) throw await diagnose(w, new ReadError("couldn't read the thread (the page may have changed)"), id);
   let restored = true;
   let diagnostics = null;
   if (wasUnread) {
-    restored = false;
-    for (let i = 0; i < 10 && !restored; i++) {
-      restored = await w.webContents.executeJavaScript(MARK_UNREAD, true).catch(() => false);
-      if (!restored) await sleep(300);
+    restored = await pressButton(w, ['Mark as unread'], 4);
+    if (!restored) {
+      diagnostics = (await diagnose(w, new Error(), id)).diagnostics; // what the thread showed
+      restored = await markUnreadFromList(w, id, subject).catch(() => false);
+      if (!restored) diagnostics = { thread: diagnostics, list: (await diagnose(w, new Error(), id)).diagnostics };
+      else diagnostics = null;
     }
-    if (!restored) diagnostics = (await diagnose(w, new Error())).diagnostics;
-    await sleep(600); // let Gmail send the change before we move on
   }
   return { ...res, restored, diagnostics };
 }
 
-// Done: opening the thread marks it read; then Gmail's own Archive button.
+// Done: opening the thread marks it read, then Gmail's Archive.
 async function archiveThread(w, id, { subject = '' } = {}) {
-  await readThread(w, id, { subject });
-  if (await pressButton(w, ['Archive'])) return;
-  // Already archived (e.g. you did it in Gmail): Gmail offers Move to Inbox instead.
-  if (await w.webContents.executeJavaScript(HAS_BUTTON(['Move to Inbox']), true).catch(() => false)) return;
-  throw await diagnose(w, new ReadError("couldn't find Gmail's Archive button"));
+  let opened = true;
+  try { await readThread(w, id, { subject }); } catch (err) { if (/not signed in|cancelled/.test(err.message)) throw err; opened = false; }
+  if (opened) {
+    if (await pressButton(w, ['Archive'], 4)) return;
+    // Already archived (e.g. you did it in Gmail): Gmail offers Move to Inbox instead.
+    if (await hasButton(w, ['Move to Inbox'])) return;
+  }
+  const threadInfo = opened ? (await diagnose(w, new Error(), id)).diagnostics : null;
+  const q = query('in:inbox', subject);
+  if (!(await findRow(w, q, id))) {
+    // Not in the inbox. If Gmail finds it elsewhere, it's already archived.
+    if (await findRow(w, query('', subject), id)) return;
+    const err = await diagnose(w, new ReadError("couldn't find the thread in Gmail's list to archive it"), id);
+    throw Object.assign(err, { diagnostics: { thread: threadInfo, list: err.diagnostics } });
+  }
+  if (!opened) await rowPress(w, id, ['Mark as read']); // best effort; archiving matters most
+  if (await rowPress(w, id, ['Archive']) && await confirm(w, q, id, (row) => !row)) return;
+  const err = await diagnose(w, new ReadError("couldn't find Gmail's Archive button"), id);
+  throw Object.assign(err, { diagnostics: { thread: threadInfo, list: err.diagnostics } });
 }
 
 // Not done: Gmail's "Move to Inbox", and unread again if it was unread.
 async function unarchiveThread(w, id, { subject = '', markUnread = false } = {}) {
-  await readThread(w, id, { subject });
-  const moved = await pressButton(w, ['Move to Inbox']);
-  // Already back in the inbox: Gmail offers Archive instead.
-  if (!moved && !(await w.webContents.executeJavaScript(HAS_BUTTON(['Archive']), true).catch(() => false))) {
-    throw await diagnose(w, new ReadError("couldn't find Gmail's Move to Inbox button"));
+  let moved = false;
+  let opened = true;
+  try { await readThread(w, id, { subject }); } catch (err) { if (/not signed in|cancelled/.test(err.message)) throw err; opened = false; }
+  if (opened) moved = (await pressButton(w, ['Move to Inbox'], 4)) || (await hasButton(w, ['Archive'])); // Archive showing: already in the inbox
+  if (!moved) {
+    const q = query('-in:inbox', subject);
+    if (await findRow(w, q, id)) {
+      moved = await rowPress(w, id, ['Move to Inbox']) && await confirm(w, q, id, (row) => !row);
+    } else {
+      moved = !!(await findRow(w, query('in:inbox', subject), id)); // already back in the inbox
+    }
   }
-  if (markUnread && !(await pressButton(w, ['Mark as unread']))) throw await diagnose(w, new ReadError("moved back to the inbox, but couldn't mark it unread"));
+  if (!moved) throw await diagnose(w, new ReadError("couldn't find Gmail's Move to Inbox button"), id);
+  if (!markUnread) return;
+  if (opened && (await w.webContents.executeJavaScript(`location.hash.startsWith(${JSON.stringify(`#all/${id}`)})`).catch(() => false))
+    && (await pressButton(w, ['Mark as unread'], 4))) return;
+  if (!(await markUnreadFromList(w, id, subject).catch(() => false))) {
+    throw await diagnose(w, new ReadError("moved back to the inbox, but couldn't mark it unread"), id);
+  }
 }
 
-module.exports = { openReader, search, readThread, archiveThread, unarchiveThread, ReadError, LIST_PROBE, DIAGNOSE };
+module.exports = { openReader, search, readThread, archiveThread, unarchiveThread, subjectQuery, ReadError, LIST_PROBE, DIAGNOSE };

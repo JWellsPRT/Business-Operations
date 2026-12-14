@@ -84,13 +84,15 @@ const GMAIL_PAGE = (id) => `<!doctype html><title>Search results - ${id}@example
 const DATA = ${JSON.stringify(MAIL[id] || {})};
 const THREADS = ${JSON.stringify(id === 'a' ? THREADS : {})};
 const ARCHIVED = ${JSON.stringify(archivedNow())};
+const UNREAD = ${JSON.stringify(markedUnread)};
+const words = (x) => x.toLowerCase().replace(/[^a-z0-9\\s']/g, ' ').split(/\\s+/).filter(Boolean);
 const esc = (s) => s.replace(/[&<>"]/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function draw() {
   const t = location.hash.match(/^#all\\/(\\w+)$/);
   if (t) {
     const th = THREADS[t[1]];
     if (!th) return;
-    document.getElementById('app').innerHTML = '<div role="button" aria-label="Mark as unread" id="unread">Mark as unread</div>' + (ARCHIVED.includes(t[1]) ? '<div role="button" aria-label="Move to Inbox" id="inbox">Move to Inbox</div>' : '<div role="button" data-tooltip="Archive (e)" id="archive">Archive</div>') + '<div role="main"><h2 class="hP" data-legacy-thread-id="' + t[1] + '">' + esc(th.subject) + '</h2>' +
+    document.getElementById('app').innerHTML = '<div style="display:none"><div role="button" act="2" aria-label="Mark as unread" id="unread">Mark as unread</div>' + (ARCHIVED.includes(t[1]) ? '<div role="button" act="8" aria-label="Move to Inbox" id="inbox">Move to Inbox</div>' : '<div role="button" act="7" data-tooltip="Archive (e)" id="archive">Archive</div>') + '</div><div role="button" aria-label="More email options">⋮</div><div role="main"><h2 class="hP" data-legacy-thread-id="' + t[1] + '">' + esc(th.subject) + '</h2>' +
       th.messages.map((m) => '<div class="adn" data-legacy-message-id="' + m.id + '"><span class="gD" email="' + esc(m.email) + '" name="' + esc(m.name) + '">' + esc(m.name) + '</span><span class="g3" title="Tue, Dec 9, 2026, 3:14 PM">3:14 PM</span><div class="a3s" style="white-space:pre-wrap">' + esc(m.body) + '</div></div>').join('') + '</div>';
     document.getElementById('unread').addEventListener('mousedown', () => fetch('https://mail.google.com/__unread/' + t[1]));
     document.getElementById('archive')?.addEventListener('mousedown', () => fetch('https://mail.google.com/__act/archive/' + t[1]));
@@ -100,19 +102,46 @@ function draw() {
   const m = decodeURIComponent(location.hash).match(/^#search\\/(.*?)(?:\\/p(\\d+))?$/);
   if (!m) { document.getElementById('app').innerHTML = '<div role="listitem"><a href="#inbox" aria-label="Inbox">Inbox</a></div>'; return; }
   const key = Object.keys(DATA).filter((k) => m[1].startsWith(k)).sort((x, y) => y.length - x.length)[0];
-  const all = key ? DATA[key] : [];
+  let all = key ? DATA[key] : [];
+  const sq = m[1].match(/subject:\\(([^)]*)\\)/);
+  if (sq) {
+    const want = words(sq[1]);
+    const where = m[1].startsWith('-in:inbox') ? 'out' : m[1].startsWith('in:inbox') ? 'in' : 'any';
+    all = Object.entries(THREADS).filter(([id, th]) => want.every((x) => words(th.subject).includes(x))
+      && (where === 'any' || (where === 'out') === ARCHIVED.includes(id)))
+      .map(([id, th]) => ({ id, email: th.messages[0].email, name: th.messages[0].name, subject: th.subject, snippet: th.messages[0].body.slice(0, 40), unread: UNREAD.includes(id) }));
+  }
   const page = Number(m[2] || 1);
   const rows = all.slice((page - 1) * 50, page * 50);
-  document.getElementById('app').innerHTML = '<div role="main"><table>' + (rows.length ? rows.map((r) =>
-    '<tr class="zA ' + (r.unread ? 'zE' : 'yO') + '"><td class="yX xY"><div class="yW"><span email="' + esc(r.email) + '" name="' + esc(r.name) + '">' + esc(r.name) + '</span></div></td>' +
+  document.getElementById('app').innerHTML = '<div id="ltb" style="display:none"><div role="button" act="7" aria-label="Archive">A</div><div role="button" act="1" aria-label="Mark as read">R</div><div role="button" act="2" aria-label="Mark as unread">U</div><div role="button" act="8" aria-label="Move to Inbox">I</div></div>'
+    + '<div role="main"><table>' + (rows.length ? rows.map((r) =>
+    '<tr class="zA ' + (r.unread ? 'zE' : 'yO') + '" data-id="' + esc(r.id) + '"><td><div role="checkbox" aria-checked="false"></div></td><td class="yX xY"><div class="yW"><span email="' + esc(r.email) + '" name="' + esc(r.name) + '">' + esc(r.name) + '</span></div></td>' +
     '<td><span class="bog"><span data-legacy-thread-id="' + esc(r.id) + '">' + esc(r.subject) + '</span></span><span class="y2"> - ' + esc(r.snippet) + '</span></td>' +
     '<td class="xW"><span title="Tue, Dec 9, 2026, 3:14 PM">3:14 PM</span></td></tr>').join('') : '<tr><td class="TC">No messages matched your search.</td></tr>') + '</table></div>';
 }
+document.addEventListener('click', (e) => {
+  const box = e.target.closest('[role="checkbox"]');
+  if (!box) return;
+  box.setAttribute('aria-checked', box.getAttribute('aria-checked') === 'true' ? 'false' : 'true');
+  document.getElementById('ltb').style.display = document.querySelector('[role="checkbox"][aria-checked="true"]') ? '' : 'none';
+});
+document.addEventListener('mousedown', (e) => {
+  const b = e.target.closest('#ltb [act]');
+  if (!b) return;
+  const path = { 7: '__act/archive/', 8: '__act/inbox/', 2: '__unread/', 1: '__read/' }[b.getAttribute('act')];
+  for (const box of document.querySelectorAll('[role="checkbox"][aria-checked="true"]')) {
+    const tr = box.closest('tr');
+    fetch('https://mail.google.com/' + path + tr.dataset.id);
+    if (path === '__unread/') tr.classList.add('zE');
+    if (path === '__act/archive/' || path === '__act/inbox/') tr.remove();
+  }
+});
 setTimeout(draw, 250);
 window.addEventListener('hashchange', () => { document.getElementById('app').innerHTML = ''; setTimeout(draw, 150); });
 </script>`;
 const markedUnread = [];
 const gmailActions = [];
+const markedRead = [];
 function archivedNow() {
   const out = new Set();
   for (const a of gmailActions) { const [act, id] = a.split('/'); if (act === 'archive') out.add(id); else out.delete(id); }
@@ -122,6 +151,7 @@ app.on('session-created', (ses) => ses.protocol.handle('https', (req) => {
   const id = (ses.storagePath?.match(/acct-(\w)/) || [])[1];
   const u = new URL(req.url);
   if (u.hostname === 'mail.google.com' && u.pathname.startsWith('/__unread/')) { markedUnread.push(u.pathname.slice(10)); return new Response('ok'); }
+  if (u.hostname === 'mail.google.com' && u.pathname.startsWith('/__read/')) { markedRead.push(u.pathname.slice(8)); return new Response('ok'); }
   if (u.hostname === 'mail.google.com' && u.pathname.startsWith('/__act/')) { gmailActions.push(u.pathname.slice(7)); return new Response('ok'); }
   if (u.hostname === 'mail.google.com') {
     if (id === 'c') return Response.redirect('https://accounts.google.com/v3/signin/identifier', 302);
@@ -389,7 +419,7 @@ app.whenReady().then(async () => {
   await ui(`document.querySelector('.tri-skipped').open = true; document.querySelector('[data-key="a:aaaa05"] .t-done').click()`); await sleep(500); await waitIdle(60);
   const info = JSON.parse(await ui('window.mcc.agent.troubleshooting()'));
   check('failed Gmail step is reported and logged', /couldn't be archived/.test((await ui('window.__alerts')).join(' ')) && (await ui('window.mcc.agent.get()')).problems === 1
-    && info.problems[0].step === 'archive' && Array.isArray(info.problems[0].diagnostics?.buttons) && !JSON.stringify(info).includes('Water Usage'), JSON.stringify(info).slice(0, 400));
+    && info.problems[0].step === 'archive' && Array.isArray(info.problems[0].diagnostics?.list?.buttons) && info.problems[0].diagnostics.list.rowIsHere === false && !JSON.stringify(info).includes('Water Usage'), JSON.stringify(info).slice(0, 400));
   check('troubleshooting button shows', !(await ui(`document.querySelector('#trouble-row').hidden`)));
 
   const shot = process.env.MCC_SHOT;
