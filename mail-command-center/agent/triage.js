@@ -28,7 +28,7 @@ const BATCH_CHARS = 45_000;
 const THREAD_CHARS = 9_000;
 const PARALLEL = 3;
 const BUCKETS = ['needs_you', 'fyi', 'low', 'skipped'];
-const BUCKET_LABEL = { needs_you: 'Needs you', fyi: 'FYI', low: 'Low priority', skipped: 'Skipped by your filters' };
+const BUCKET_LABEL = { needs_you: 'Needs you', fyi: 'FYI', low: 'Low priority', unread_later: "Couldn't read yet", skipped: 'Skipped by your filters' };
 const DAYS = [0, 1, 3, 7, 14]; // 0 = all time
 const PUBLIC = new Set(['gmail.com', 'googlemail.com', 'icloud.com', 'me.com', 'outlook.com', 'hotmail.com', 'yahoo.com', 'aol.com']);
 
@@ -49,8 +49,16 @@ const chunkBy = (items, max, size) => {
 function bucketOf(t) {
   if (t.userBucket && t.userBucketSig === t.sig) return t.userBucket;
   if (t.rule?.action === 'skip') return 'skipped';
-  return t.result?.sig === t.sig ? t.result.bucket : null; // null: not summarized yet
+  if (t.result?.sig !== t.sig) return null; // not summarized yet
+  // Couldn't open it: a guess from the preview line isn't enough for Needs you.
+  if (t.result.readLater && t.result.bucket === 'needs_you' && t.result.confidence !== 'high') return 'unread_later';
+  return t.result.bucket;
 }
+
+// Opening the full email failed and it was judged from its preview line; it's
+// read again on the next run (up to READ_TRIES times).
+const READ_TRIES = 3;
+const rereadable = (t) => t.result?.sig === t.sig && t.result.readLater && (t.result.readTries || 0) < READ_TRIES;
 
 // The person the thread is "from": the latest participant who isn't you.
 function pickSender(row, me) {
@@ -66,7 +74,8 @@ function current() {
 // Threads to summarize: new or changed ones the filters let through, and
 // skipped ones you moved into a group yourself.
 function pending() {
-  return current().filter((t) => t.result?.sig !== t.sig
+  const fullText = store.getTriage().fullText;
+  return current().filter((t) => (t.result?.sig !== t.sig || (fullText && rereadable(t)))
     && (t.rule?.action === 'triage' || (t.userBucket && t.userBucketSig === t.sig)));
 }
 
@@ -213,6 +222,11 @@ async function summarize(h, { apiKey, model, profile, maxUSD = Infinity }) {
             store.logProblem('read thread', err.message, err.diagnostics);
           }
         }
+        // Read again later: Gmail couldn't open it, or it was unread and we
+        // couldn't have put it back to unread.
+        t.readLater = !!w && !messages;
+        // Still can't open it: keep the earlier guess instead of paying for the same one again.
+        if (t.readLater && t.result?.sig === t.sig && t.result.readLater) { t.result.readTries = (t.result.readTries || 0) + 1; continue; }
         const item = buildItem(t, messages, sd.people || {});
         if (item) items.push(item);
         else t.result = { ...t.result, sig: t.sig };
@@ -245,6 +259,7 @@ async function summarize(h, { apiKey, model, profile, maxUSD = Infinity }) {
             sig: t.sig, bucket: r.bucket, summary: r.summary, action: r.action, why: r.why,
             evidence: r.evidence, evidenceOk: !r.evidence || norm(it.text).includes(norm(r.evidence)),
             urgency: r.urgency, confidence: r.confidence, previewOnly: it.previewOnly,
+            readLater: !!t.readLater, readTries: t.readLater ? (t.result?.sig === t.sig ? (t.result.readTries || 0) : 0) + 1 : 0,
             msgIds: it.msgIds.length ? it.msgIds : (t.result?.msgIds || []), at: new Date().toISOString(),
           };
           out.summarized++;

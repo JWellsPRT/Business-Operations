@@ -686,9 +686,9 @@ function renderAgent() {
 
 // ---------- Triage ----------
 let agentTab = (() => { try { return localStorage.getItem('mcc.agentTab'); } catch { return null; } })();
-const openSections = { needs_you: true, fyi: true, low: false, skipped: false, unsorted: true, done: false };
+const openSections = { needs_you: true, unread_later: false, fyi: true, low: false, skipped: false, unsorted: true, done: false };
 const TRI_SECTIONS = [
-  ['needs_you', 'Needs you'], ['fyi', 'FYI'], ['unsorted', 'Not summarized yet'], ['low', 'Low priority'],
+  ['needs_you', 'Needs you'], ['fyi', 'FYI'], ['unsorted', 'Not summarized yet'], ['unread_later', "Couldn't read yet"], ['low', 'Low priority'],
   ['skipped', 'Skipped by your filters'], ['done', 'Done'],
 ];
 const MOVE_TO = { needs_you: 'Needs you', fyi: 'FYI', low: 'Low priority' };
@@ -854,7 +854,8 @@ function triItem(t) {
         why.appendChild(w);
       }
     }
-    if (r.previewOnly) why.append(' · judged from the preview line only');
+    if (t.bucket === 'unread_later') why.append(" · Gmail couldn't open the email, so this is a guess from the preview line; it will be read again next run");
+    else if (r.previewOnly) why.append(' · judged from the preview line only');
     if (r.confidence === 'low') why.append(' · low confidence');
   } else why.textContent = t.ruleWhy ? `Let through: ${t.ruleWhy}` : '';
   el.querySelector('.t-open').onclick = () => {

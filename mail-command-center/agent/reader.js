@@ -262,17 +262,40 @@ function subjectQuery(subject) {
     .slice(0, 8);
   return words.length ? `subject:(${words.join(' ')})` : '';
 }
-const query = (where, subject) => [where, subjectQuery(subject)].filter(Boolean).join(' ') || 'in:inbox';
+// Searches to try, most precise first: the subject's words in `where`, then
+// `where` on its own (or the inbox, then all mail), in case Gmail's subject
+// search finds nothing.
+function searchesFor(where, subject) {
+  const s = subjectQuery(subject);
+  const plain = where ? [where] : ['in:inbox', 'in:all'];
+  return [...(s ? [[where, s].filter(Boolean).join(' ')] : []), ...plain];
+}
+// For troubleshooting info: which search, never the subject's words.
+const describeSearch = (q) => q.replace(/subject:\([^)]*\)/, 'subject:(…)');
 
-// Finds the thread's row in a fresh search (up to 3 pages) and leaves that
-// page open. Returns its row, or null.
-async function findRow(w, q, id) {
+// Looks for the thread's row in one fresh search (up to 3 pages), leaving the
+// page it's on open. Returns the row, or null.
+async function findIn(w, q, id, log) {
+  let rows = 0;
   for (let p = 1; p <= 3; p++) {
     if (w.isDestroyed()) throw new ReadError('cancelled');
-    const res = await readPage(w, q, p);
-    const row = (res.rows || []).find((r) => r.thread === id);
-    if (row) return row;
-    if ((res.rows || []).length < PAGE_SIZE) return null;
+    let res = await readPage(w, q, p);
+    if (p === 1 && res.state === 'empty') { await sleep(2000); res = await readPage(w, q, p); } // a slow search can come back empty once
+    const got = res.rows || [];
+    rows += got.length;
+    const row = got.find((r) => r.thread === id) || null;
+    if (row || got.length < PAGE_SIZE) { log?.push({ search: describeSearch(q), rows, found: !!row }); return row; }
+  }
+  log?.push({ search: describeSearch(q), rows, found: false });
+  return null;
+}
+
+// Tries each search in turn. Returns { row, q } for the first that finds the
+// thread (that page is left open), or null.
+async function findRow(w, searches, id, log) {
+  for (const q of searches) {
+    const row = await findIn(w, q, id, log);
+    if (row) return { row, q };
   }
   return null;
 }
@@ -293,17 +316,19 @@ async function rowPress(w, id, labels, tries = 14) {
 async function confirm(w, q, id, ok) {
   for (const wait of [1200, 2500]) {
     await sleep(wait);
-    if (ok(await findRow(w, q, id))) return true;
+    if (ok(await findIn(w, q, id))) return true;
   }
   return false;
 }
 
 // Mark as unread from Gmail's list. Returns true once Gmail shows it unread.
-async function markUnreadFromList(w, id, subject) {
-  const q = query('', subject);
-  if (!(await findRow(w, q, id))) return false;
-  if (!(await rowPress(w, id, ['Mark as unread']))) return false;
-  return confirm(w, q, id, (row) => !!row && row.unread);
+async function markUnreadFromList(w, id, subject, log) {
+  const f = await findRow(w, searchesFor('', subject), id, log);
+  if (!f) return false;
+  if (!(await rowPress(w, id, ['Mark as unread']))) { log?.push({ step: 'press Mark as unread', ok: false }); return false; }
+  const ok = await confirm(w, f.q, id, (row) => !!row && row.unread);
+  if (!ok) log?.push({ step: 'Gmail shows it unread', ok: false });
+  return ok;
 }
 
 async function openThread(w, id, subject, timeout, reload) {
@@ -338,8 +363,9 @@ async function readThread(w, id, { subject = '', wasUnread = false, timeout = 20
     restored = await pressButton(w, ['Mark as unread'], 4);
     if (!restored) {
       diagnostics = (await diagnose(w, new Error(), id)).diagnostics; // what the thread showed
-      restored = await markUnreadFromList(w, id, subject).catch(() => false);
-      if (!restored) diagnostics = { thread: diagnostics, list: (await diagnose(w, new Error(), id)).diagnostics };
+      const searches = [];
+      restored = await markUnreadFromList(w, id, subject, searches).catch(() => false);
+      if (!restored) diagnostics = { thread: diagnostics, searches, list: (await diagnose(w, new Error(), id)).diagnostics };
       else diagnostics = null;
     }
   }
@@ -356,17 +382,18 @@ async function archiveThread(w, id, { subject = '' } = {}) {
     if (await hasButton(w, ['Move to Inbox'])) return;
   }
   const threadInfo = opened ? (await diagnose(w, new Error(), id)).diagnostics : null;
-  const q = query('in:inbox', subject);
-  if (!(await findRow(w, q, id))) {
-    // Not in the inbox. If Gmail finds it elsewhere, it's already archived.
-    if (await findRow(w, query('', subject), id)) return;
+  const searches = [];
+  const f = await findRow(w, searchesFor('in:inbox', subject), id, searches);
+  if (!f) {
+    // Not in the inbox. If Gmail finds it outside, it's already archived.
+    if (await findRow(w, searchesFor('-in:inbox', subject), id, searches)) return;
     const err = await diagnose(w, new ReadError("couldn't find the thread in Gmail's list to archive it"), id);
-    throw Object.assign(err, { diagnostics: { thread: threadInfo, list: err.diagnostics } });
+    throw Object.assign(err, { diagnostics: { thread: threadInfo, searches, list: err.diagnostics } });
   }
   if (!opened) await rowPress(w, id, ['Mark as read']); // best effort; archiving matters most
-  if (await rowPress(w, id, ['Archive']) && await confirm(w, q, id, (row) => !row)) return;
+  if (await rowPress(w, id, ['Archive']) && await confirm(w, f.q, id, (row) => !row)) return;
   const err = await diagnose(w, new ReadError("couldn't find Gmail's Archive button"), id);
-  throw Object.assign(err, { diagnostics: { thread: threadInfo, list: err.diagnostics } });
+  throw Object.assign(err, { diagnostics: { thread: threadInfo, searches, list: err.diagnostics } });
 }
 
 // Not done: Gmail's "Move to Inbox", and unread again if it was unread.
@@ -376,11 +403,11 @@ async function unarchiveThread(w, id, { subject = '', markUnread = false } = {})
   try { await readThread(w, id, { subject }); } catch (err) { if (/not signed in|cancelled/.test(err.message)) throw err; opened = false; }
   if (opened) moved = (await pressButton(w, ['Move to Inbox'], 4)) || (await hasButton(w, ['Archive'])); // Archive showing: already in the inbox
   if (!moved) {
-    const q = query('-in:inbox', subject);
-    if (await findRow(w, q, id)) {
-      moved = await rowPress(w, id, ['Move to Inbox']) && await confirm(w, q, id, (row) => !row);
+    const f = await findRow(w, searchesFor('-in:inbox', subject), id);
+    if (f) {
+      moved = await rowPress(w, id, ['Move to Inbox']) && await confirm(w, f.q, id, (row) => !row);
     } else {
-      moved = !!(await findRow(w, query('in:inbox', subject), id)); // already back in the inbox
+      moved = !!(await findRow(w, searchesFor('in:inbox', subject), id)); // already back in the inbox
     }
   }
   if (!moved) throw await diagnose(w, new ReadError("couldn't find Gmail's Move to Inbox button"), id);

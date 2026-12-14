@@ -85,6 +85,7 @@ const DATA = ${JSON.stringify(MAIL[id] || {})};
 const THREADS = ${JSON.stringify(id === 'a' ? THREADS : {})};
 const ARCHIVED = ${JSON.stringify(archivedNow())};
 const UNREAD = ${JSON.stringify(markedUnread)};
+const NO_LIST_BUTTONS = ${noListButtons};
 const words = (x) => x.toLowerCase().replace(/[^a-z0-9\\s']/g, ' ').split(/\\s+/).filter(Boolean);
 const esc = (s) => s.replace(/[&<>"]/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function draw() {
@@ -103,17 +104,19 @@ function draw() {
   if (!m) { document.getElementById('app').innerHTML = '<div role="listitem"><a href="#inbox" aria-label="Inbox">Inbox</a></div>'; return; }
   const key = Object.keys(DATA).filter((k) => m[1].startsWith(k)).sort((x, y) => y.length - x.length)[0];
   let all = key ? DATA[key] : [];
+  if (m[1].startsWith('in:inbox')) all = all.filter((r) => !ARCHIVED.includes(r.id)); // archived mail leaves the inbox
   const sq = m[1].match(/subject:\\(([^)]*)\\)/);
   if (sq) {
     const want = words(sq[1]);
     const where = m[1].startsWith('-in:inbox') ? 'out' : m[1].startsWith('in:inbox') ? 'in' : 'any';
-    all = Object.entries(THREADS).filter(([id, th]) => want.every((x) => words(th.subject).includes(x))
+    // Like the reported Gmail, a subject search can miss a thread (aaaa01); the inbox fallback must find it.
+    all = Object.entries(THREADS).filter(([id, th]) => !(where === 'any' && id === 'aaaa01') && want.every((x) => words(th.subject).includes(x))
       && (where === 'any' || (where === 'out') === ARCHIVED.includes(id)))
       .map(([id, th]) => ({ id, email: th.messages[0].email, name: th.messages[0].name, subject: th.subject, snippet: th.messages[0].body.slice(0, 40), unread: UNREAD.includes(id) }));
   }
   const page = Number(m[2] || 1);
   const rows = all.slice((page - 1) * 50, page * 50);
-  document.getElementById('app').innerHTML = '<div id="ltb" style="display:none"><div role="button" act="7" aria-label="Archive">A</div><div role="button" act="1" aria-label="Mark as read">R</div><div role="button" act="2" aria-label="Mark as unread">U</div><div role="button" act="8" aria-label="Move to Inbox">I</div></div>'
+  document.getElementById('app').innerHTML = (NO_LIST_BUTTONS ? '<div id="ltb" style="display:none"></div>' : '<div id="ltb" style="display:none"><div role="button" act="7" aria-label="Archive">A</div><div role="button" act="1" aria-label="Mark as read">R</div><div role="button" act="2" aria-label="Mark as unread">U</div><div role="button" act="8" aria-label="Move to Inbox">I</div></div>')
     + '<div role="main"><table>' + (rows.length ? rows.map((r) =>
     '<tr class="zA ' + (r.unread ? 'zE' : 'yO') + '" data-id="' + esc(r.id) + '"><td><div role="checkbox" aria-checked="false"></div></td><td class="yX xY"><div class="yW"><span email="' + esc(r.email) + '" name="' + esc(r.name) + '">' + esc(r.name) + '</span></div></td>' +
     '<td><span class="bog"><span data-legacy-thread-id="' + esc(r.id) + '">' + esc(r.subject) + '</span></span><span class="y2"> - ' + esc(r.snippet) + '</span></td>' +
@@ -142,6 +145,7 @@ window.addEventListener('hashchange', () => { document.getElementById('app').inn
 const markedUnread = [];
 const gmailActions = [];
 const markedRead = [];
+let noListButtons = false; // true: Gmail shows no buttons anywhere
 function archivedNow() {
   const out = new Set();
   for (const a of gmailActions) { const [act, id] = a.split('/'); if (act === 'archive') out.add(id); else out.delete(id); }
@@ -416,10 +420,11 @@ app.whenReady().then(async () => {
   check('no error popups', (await ui('window.__alerts.length')) === 0, JSON.stringify(await ui('window.__alerts')));
 
   // A Gmail step that fails leaves troubleshooting info (no email content)
+  noListButtons = true;
   await ui(`document.querySelector('.tri-skipped').open = true; document.querySelector('[data-key="a:aaaa05"] .t-done').click()`); await sleep(500); await waitIdle(60);
   const info = JSON.parse(await ui('window.mcc.agent.troubleshooting()'));
   check('failed Gmail step is reported and logged', /couldn't be archived/.test((await ui('window.__alerts')).join(' ')) && (await ui('window.mcc.agent.get()')).problems === 1
-    && info.problems[0].step === 'archive' && Array.isArray(info.problems[0].diagnostics?.list?.buttons) && info.problems[0].diagnostics.list.rowIsHere === false && !JSON.stringify(info).includes('Water Usage'), JSON.stringify(info).slice(0, 400));
+    && info.problems[0].step === 'archive' && Array.isArray(info.problems[0].diagnostics?.list?.buttons) && info.problems[0].diagnostics.list.rowIsHere === true && info.problems[0].diagnostics.searches.some((x) => x.found) && !JSON.stringify(info).includes('Water Usage'), JSON.stringify(info).slice(0, 400));
   check('troubleshooting button shows', !(await ui(`document.querySelector('#trouble-row').hidden`)));
 
   const shot = process.env.MCC_SHOT;

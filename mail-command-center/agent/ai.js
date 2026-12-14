@@ -212,7 +212,7 @@ Buckets:
 - "needs_you": they must act, decide, reply or know about it now. A customer problem, complaint or question; a teammate who is blocked or waiting on them; a request or question addressed to them; money problems (failed payments or payouts, disputes, chargebacks, overdue invoices); security or account alerts; deadlines; anything new being set up (a new account, store or service) that needs confirming. Customer-facing issues and team blockers are always needs_you.
 - "fyi": worth knowing, nothing to do. Updates, confirmations of things they expect, receipts, replies that close a loop, and threads where they sent the last message and are waiting on someone else.
 - "low": nothing they'd miss: routine notifications and bulk mail that got past their filters.
-When torn between needs_you and fyi, choose needs_you.
+When torn between needs_you and fyi, choose needs_you, except when only the preview line is available: then choose needs_you only if the preview itself asks something of the person or reports a problem. Who sent it is not enough on its own (a key person's "that date works" is fyi).
 
 For each thread:
 - summary: at most 2 sentences on where the thread stands now: who wants what, and what's been decided. Use people's names. No greetings or filler.
