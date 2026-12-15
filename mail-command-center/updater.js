@@ -34,6 +34,9 @@ function start(send) {
   const { autoUpdater } = require('electron-updater');
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true; // if you ignore the banner, it installs on next quit
+  // A test build (e.g. 1.4.2-agent.1) still follows normal releases: there
+  // are no test releases to look for, and the real 1.4.2 replaces it.
+  autoUpdater.allowPrerelease = false;
 
   autoUpdater.on('update-downloaded', (info) => {
     console.info(`update ${info.version} downloaded; offering restart`);
@@ -48,11 +51,13 @@ function start(send) {
   ipcMain.on('update:install', () => autoUpdater.quitAndInstall(true, true));
 }
 
-// "1.10.0" > "1.9.3"
+// "1.10.0" > "1.9.3"; a test build "1.4.2-agent.1" is newer than "1.4.1"
+// but older than "1.4.2".
 function isNewer(a, b) {
-  const pa = a.split('.').map(Number), pb = b.split('.').map(Number);
+  const [ca, pre_a] = String(a).split('-', 2), [cb, pre_b] = String(b).split('-', 2);
+  const pa = ca.split('.').map(Number), pb = cb.split('.').map(Number);
   for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
-  return false;
+  return !pre_a && !!pre_b;
 }
 
 function startMacNotice(send, { owner, repo }) {
@@ -85,4 +90,4 @@ function startMacNotice(send, { owner, repo }) {
   ipcMain.on('update:open', () => { if (pageUrl) shell.openExternal(pageUrl); });
 }
 
-module.exports = { start };
+module.exports = { start, isNewer };
