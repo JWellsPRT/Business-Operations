@@ -112,6 +112,8 @@ async function check(h, { days, unreadOnly, fullText }) {
           accountLabel: acct.label, me, subject: row.subject, from: from.email, fromName: from.name,
           participants: (row.people || []).map((p) => p.email), when: row.when, snippet: row.snippet,
           unread: row.unread, sig: `${row.when}|${row.snippet}`, seenAt: runId, ruleKey: senderKey(from.email),
+          // Gmail lists a thread's people oldest to newest; "me" last means you sent the latest message.
+          lastFromMe: !!me && (row.people || []).at(-1)?.email === me,
           rule: decide({ from: from.email, subject: row.subject, snippet: row.snippet }, sd.senders, sd.people || {}),
         });
       }
@@ -170,7 +172,7 @@ function buildItem(t, messages, people) {
     account: `${t.accountLabel}${t.me ? ` (${t.me})` : ''}`,
     subject: t.subject,
     fromLine,
-    flags: [t.unread ? 'unread' : 'read', all.length ? `${all.length} message${all.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(', '),
+    flags: [t.unread ? 'unread' : 'opened (read) already', replyStatus(t), all.length ? `${all.length} message${all.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(', '),
     ruleWhy: t.rule?.why || '',
     earlier,
     messages: kept,
@@ -180,6 +182,13 @@ function buildItem(t, messages, people) {
     text: [t.subject, t.snippet, ...kept.map((m) => m.text)].join('\n'),
     msgIds: all.map((m) => m.id).filter(Boolean),
   };
+}
+
+// Whether the person has answered, for Claude and for the label on each email.
+function replyStatus(t) {
+  if (t.me && t.from === t.me) return 'sent by the person';
+  if (t.lastFromMe) return 'the person replied last';
+  return t.participants?.includes(t.me) ? 'no reply from the person to the latest message' : 'the person has not replied';
 }
 
 // Highest value first: key people, then unread, then newest.
@@ -216,6 +225,7 @@ async function summarize(h, { apiKey, model, profile, maxUSD = Infinity }) {
             const r = await reader.readThread(w, t.thread, { subject: t.subject, wasUnread: t.unread });
             if (t.unread && !r.restored) { out.unreadProblem = true; store.logProblem('mark unread after reading', "couldn't find Gmail's Mark as unread button", r.diagnostics); }
             messages = r.messages;
+            if (messages?.length && t.me) t.lastFromMe = messages.at(-1).from === t.me;
           } catch (err) {
             if (/not signed in/.test(err.message)) break;
             out.readFailures++;
@@ -594,7 +604,7 @@ function uiTriage(model) {
     from: t.from, fromName: t.fromName, when: t.when, snippet: t.snippet, unread: t.unread,
     bucket: bucketOf(t), movedByYou: !!(t.userBucket && t.userBucketSig === t.sig),
     keyPerson: !!t.rule?.key, ruleWhy: t.rule?.why || '', ruleKey: t.ruleKey, filtered: t.rule?.action === 'skip',
-    asks: t.asks || [], fromYou: !!t.me && t.from === t.me, archived: !!t.archived,
+    asks: t.asks || [], fromYou: !!t.me && t.from === t.me, replied: !!t.lastFromMe, archived: !!t.archived,
     done: t.done === t.sig, result: t.result?.sig === t.sig ? t.result : null,
   }));
   const todo = pending();

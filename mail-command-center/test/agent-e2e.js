@@ -348,6 +348,9 @@ app.whenReady().then(async () => {
   check('evidence checked against the email', tb2.aaaa01.result.evidenceOk === true && tb2.aaaa02.result.evidenceOk === false);
   check('unread threads put back to unread', markedUnread.sort().join() === 'aaaa01,aaaa02', JSON.stringify(markedUnread));
   check('skipped mail never sent to Claude', triReqs.length && !triReqs.some((r) => r.body.messages[0].content.includes('Sale 99')));
+  check('each email says unread, read with no reply, or replied', (await ui(`document.querySelector('[data-key="a:aaaa01"] .tbadge.unread')?.textContent`)) === 'unread'
+    && (await ui(`document.querySelector('[data-key="a:aaaa03"] .tbadge.noreply')?.textContent`)) === 'read · no reply yet'
+    && /opened \(read\) already, the person has not replied/.test(triReqs.map((r) => r.body.messages[0].content).join(' ')));
   check('needs-you list shows the customer first', (await ui(`document.querySelector('.tri-needs_you .titem').dataset.key`)) === 'a:aaaa01'
     && (await ui(`document.querySelector('.tri-needs_you .titem .tbadge.today') !== null`)));
   check('unverified quote is flagged', (await ui(`document.querySelector('[data-key="a:aaaa02"] .warn') !== null`)));

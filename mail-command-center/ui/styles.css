@@ -336,6 +336,9 @@ details.help p { margin: 4px 0 0; }
 .tbadge.today { background: #e5484d; border-color: #e5484d; color: #fff; }
 .tbadge.this_week { border-color: #f5a524; color: #f5a524; }
 .tbadge.you { color: var(--accent); border-color: var(--accent); }
+.tbadge.unread { border-color: #3e63dd; color: #3e63dd; }
+.tbadge.noreply { border-color: #f5a524; color: #f5a524; }
+.tbadge.replied { border-color: #30a46c; color: #30a46c; }
 .proposal { border-top: 1px solid var(--line); padding: 10px 0 4px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
 .proposal .pkind { color: var(--muted); font-size: 12px; margin-right: 6px; }
 .proposal .pnow { color: var(--muted); }

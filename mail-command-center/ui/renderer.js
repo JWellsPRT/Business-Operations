@@ -833,6 +833,11 @@ function triItem(t) {
   if (t.keyPerson) badge('key', 'key person');
   if (t.result && URGENCY[t.result.urgency] && t.bucket === 'needs_you') badge(t.result.urgency, URGENCY[t.result.urgency]);
   if (t.movedByYou) badge('you', 'moved by you');
+  if (!t.fromYou && !t.done) {
+    if (t.unread) badge('unread', 'unread');
+    else if (t.replied) badge('replied', 'you replied');
+    else badge('noreply', 'read · no reply yet');
+  }
   el.querySelector('.tsubj').textContent = t.subject || '(no subject)';
   const r = t.result;
   el.querySelector('.tsum').textContent = r ? r.summary : t.snippet;
